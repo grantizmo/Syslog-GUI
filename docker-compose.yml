@@ -1,0 +1,21 @@
+services:
+  syslog-gui:
+    build: .
+    container_name: syslog-gui
+    ports:
+      - "8443:8443"
+      - "514:514/udp"
+      - "514:514/tcp"
+    environment:
+      - FLASK_ENV=production
+      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-changeme}
+      - SQLITE_DB=/app/data/syslog.db
+      - SSL_CERT=${SSL_CERT:-}
+      - SSL_KEY=${SSL_KEY:-}
+      - SSL_PORT=8443
+    volumes:
+      - ./data:/app/data
+      - ./certs:/app/certs
+    restart: unless-stopped

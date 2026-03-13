@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+
+{% block title %}HOST ALIASES // SYSLOG{% endblock %}
+
+{% block content %}
+<style>.alias-form {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 10px;
+    align-items: end;
+    margin-bottom: 20px;
+}
+
+.alias-table tr:hover {
+    background: rgba(143, 188, 143, 0.1);
+}
+
+.ip-cell {
+    font-family: 'Courier New', monospace;
+    color: #87ceeb;
+}
+
+.alias-cell {
+    font-weight: bold;
+    color: #8fbc8f;
+}
+
+.add-section {
+    background: #1a1a1a;
+    padding: 20px;
+    border: 1px solid #3d3d3d;
+    margin-bottom: 30px;
+}
+
+.section-title {
+    color: #bdb76b;
+    margin-bottom: 15px;
+    font-size: 0.9em;
+    text-transform: uppercase;
+}
+</style>
+
+<div class="panel">
+    <h2>HOST ALIAS MANAGEMENT</h2>
+    
+    <div class="add-section">
+        <div class="section-title"><span style="color: #8fbc8f;">+</span> ASSIGN NEW ALIAS</div>
+        
+        <form id="alias-form" class="alias-form">
+            <div class="form-group">
+                <label>SOURCE IP</label>
+                <input type="text" id="new-ip" placeholder="e.g., 192.168.1.10" required pattern="^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$">
+            </div>
+            
+            <div class="form-group">
+                <label>ALIAS NAME</label>
+                <input type="text" id="new-alias" placeholder="e.g., TACTICAL-01" required>
+            </div>
+            
+            <button type="submit" class="btn btn-primary">ASSIGN</button>
+        </form>
+    </div>
+    
+    {% if used_ips %}
+    <div class="panel" style="background: #1a1a1a;">
+        <div class="section-title"><span style="color: #bdb76b;">◉</span> DETECTED IPs FROM LOGS</div>
+        <p style="color: #808080; font-size: 0.85em; margin-bottom: 10px;">Click a detected IP to auto-fill the form above</p>
+        
+        <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+            {% for ip in used_ips %}
+            <button class="btn" onclick="selectIp('{{ ip }}')" title="Click to select">
+                {{ ip }}
+                {% if ip in aliases %}
+                <span style="color: #8fbc8f;">→ {{ aliases[ip] }}</span>
+                {% else %}
+                <span style="color: #808080;">(unassigned)</span>
+                {% endif %}
+            </button>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+    
+    <div class="panel">
+        <div class="section-title"><span style="color: #87ceeb;">⚡</span> CURRENT ALIASES</div>
+        
+        <div class="table-container">
+            <table class="alias-table">
+                <thead>
+                    <tr>
+                        <th>SOURCE IP</th>
+                        <th>ALIAS</th>
+                        <th>ACTIONS</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for ip, alias in aliases.items()|sort %}
+                    <tr data-ip="{{ ip }}">
+                        <td class="ip-cell">{{ ip }}</td>
+                        <td class="alias-cell">{{ alias }}</td>
+                        <td>
+                            <button class="btn btn-danger btn-small" onclick="deleteAlias('{{ ip }}')">REMOVE</button>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="3" style="text-align: center; color: var(--text-muted);">NO ALIASES CONFIGURED</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function selectIp(ip) {
+    document.getElementById('new-ip').value = ip;
+    document.getElementById('new-alias').focus();
+}
+
+async function saveAlias(ip, alias) {
+    try {
+        const response = await fetch('/api/aliases', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_ip: ip, alias: alias })
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            // Reload page to show updated list
+            window.location.reload();
+        } else {
+            alert('Error: ' + data.error);
+        }
+    } catch (err) {
+        alert('Error saving alias: ' + err.message);
+    }
+}
+
+async function deleteAlias(ip) {
+    if (!confirm(`Delete alias for ${ip}?`)) return;
+    
+    try {
+        const response = await fetch('/api/aliases', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_ip: ip })
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            // Reload page to show updated list
+            window.location.reload();
+        } else {
+            alert('Error: ' + data.error);
+        }
+    } catch (err) {
+        alert('Error deleting alias: ' + err.message);
+    }
+}
+
+// Form submission
+document.getElementById('alias-form').addEventListener('submit', function(e) {
+    e.preventDefault();
+    
+    const ip = document.getElementById('new-ip').value.trim();
+    const alias = document.getElementById('new-alias').value.trim();
+    
+    if (!ip || !alias) {
+        alert('Both IP and alias are required');
+        return;
+    }
+    
+    saveAlias(ip, alias);
+});
+</script>
+{% endblock %}

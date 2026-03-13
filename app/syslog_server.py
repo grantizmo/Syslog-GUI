@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""
+Simple Syslog Server - Receives syslog messages and writes to SQLite
+"""
+import socketserver
+import socket
+import sqlite3
+import os
+import re
+from datetime import datetime
+import threading
+
+DB_PATH = os.environ.get('SQLITE_DB', '/app/data/syslog.db')
+
+def init_db():
+    """Initialize database"""
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            hostname TEXT NOT NULL,
+            facility TEXT,
+            severity TEXT,
+            message TEXT NOT NULL,
+            source_ip TEXT,
+            program TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
+    print(f"Database initialized at {DB_PATH}")
+
+class SyslogHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        data = self.request[0].strip()
+        client_ip = self.client_address[0]
+        
+        try:
+            message = data.decode('utf-8', errors='replace')
+            self.parse_and_store(message, client_ip)
+        except Exception as e:
+            print(f"Error handling syslog: {e}")
+    
+    def parse_and_store(self, message, source_ip):
+        """Parse RFC 3164 syslog message and store in DB"""
+        # RFC 3164 format: <PRI>TIMESTAMP HOSTNAME PROGRAM[PID]: MESSAGE
+        # PRI = FACILITY * 8 + SEVERITY
+        
+        facility = 'user'
+        severity = 'INFO'
+        hostname = 'unknown'
+        program = 'unknown'
+        msg = message
+        
+        # Try to parse PRI
+        pri_match = re.match(r'<(\d+)>(.+)', message)
+        if pri_match:
+            pri = int(pri_match.group(1))
+            facility_num = pri // 8
+            severity_num = pri % 8
+            
+            facilities = ['kern', 'user', 'mail', 'daemon', 'auth', 'syslog', 'lpr', 'news',
+                         'uucp', 'cron', 'authpriv', 'ftp', 'ntp', 'audit', 'alert', 'local0',
+                         'local1', 'local2', 'local3', 'local4', 'local5', 'local6', 'local7']
+            severities = ['EMERG', 'ALERT', 'CRIT', 'ERROR', 'WARNING', 'NOTICE', 'INFO', 'DEBUG']
+            
+            facility = facilities[facility_num] if facility_num < len(facilities) else 'user'
+            severity = severities[severity_num] if severity_num < len(severities) else 'INFO'
+            
+            msg = pri_match.group(2).strip()
+        
+        # Parse hostname and program from message
+        # Typical format: "hostname program: message" or "hostname program[pid]: message"
+        msg_match = re.match(r'^(\S+)\s+(\S+)(?:\[\d+\])?\s*:\s*(.+)$', msg)
+        if msg_match:
+            hostname = msg_match.group(1)
+            program = msg_match.group(2)
+            msg = msg_match.group(3)
+        else:
+            # Try just hostname: message
+            msg_match = re.match(r'^(\S+)\s*:\s*(.+)$', msg)
+            if msg_match:
+                hostname = msg_match.group(1)
+                msg = msg_match.group(2)
+        
+        # Store in database
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO logs (timestamp, hostname, facility, severity, message, source_ip, program)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (datetime.now(), hostname, facility, severity, msg, source_ip, program))
+            conn.commit()
+            conn.close()
+            print(f"[{severity}] {hostname}/{program}: {msg[:60]}...")
+        except Exception as e:
+            print(f"Database error: {e}")
+
+class ThreadedUDPServer(socketserver.ThreadingMixIn, socketserver.UDPServer):
+    pass
+
+class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    pass
+
+def start_servers():
+    """Start UDP and TCP syslog servers"""
+    init_db()
+    
+    # UDP server
+    udp_server = ThreadedUDPServer(('0.0.0.0', 514), SyslogHandler)
+    udp_thread = threading.Thread(target=udp_server.serve_forever)
+    udp_thread.daemon = True
+    udp_thread.start()
+    print("Syslog UDP server started on port 514")
+    
+    # TCP server
+    tcp_server = ThreadedTCPServer(('0.0.0.0', 514), SyslogHandler)
+    tcp_server.allow_reuse_address = True
+    tcp_thread = threading.Thread(target=tcp_server.serve_forever)
+    tcp_thread.daemon = True
+    tcp_thread.start()
+    print("Syslog TCP server started on port 514")
+    
+    # Keep main thread alive
+    try:
+        while True:
+            threading.Event().wait(1)
+    except KeyboardInterrupt:
+        print("Shutting down syslog servers...")
+        udp_server.shutdown()
+        tcp_server.shutdown()
+
+if __name__ == '__main__':
+    start_servers()

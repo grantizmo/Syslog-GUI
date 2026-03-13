@@ -1,0 +1,329 @@
+{% extends "base.html" %}
+
+{% block title %}WHITELIST // SYSLOG{% endblock %}
+
+{% block content %}
+<style>
+.whitelist-status {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    padding: 20px;
+    margin-bottom: 20px;
+    border: 2px solid;
+}
+
+.whitelist-status.enabled {
+    background: #2d4a2d;
+    border-color: #4a7a4a;
+}
+
+.whitelist-status.disabled {
+    background: #3d3d3d;
+    border-color: #4a4a4a;
+}
+
+.status-indicator {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+}
+
+.enabled .status-indicator {
+    background: #8fbc8f;
+    box-shadow: 0 0 10px #8fbc8f;
+}
+
+.disabled .status-indicator {
+    background: #808080;
+}
+
+.status-text {
+    font-size: 1.2em;
+    font-weight: bold;
+    text-transform: uppercase;
+}
+
+.enabled .status-text {
+    color: #8fbc8f;
+}
+
+.disabled .status-text {
+    color: #808080;
+}
+
+.toggle-btn {
+    margin-left: auto;
+}
+
+.whitelist-table tr:hover {
+    background: rgba(143, 188, 143, 0.1);
+}
+
+.ip-cell {
+    font-family: 'Courier New', monospace;
+    color: #87ceeb;
+}
+
+.enabled-row {
+    border-left: 3px solid #8fbc8f;
+}
+
+.section-title {
+    color: #bdb76b;
+    margin-bottom: 15px;
+    font-size: 0.9em;
+    text-transform: uppercase;
+}
+
+.blocked-section {
+    background: #4a2d2d;
+    border: 1px solid #7a4a4a;
+    margin-top: 30px;
+}
+
+.blocked-section .section-title {
+    color: #cd5c5c;
+}
+
+.blocked-table {
+    margin-top: 15px;
+}
+
+.blocked-table td {
+    color: #cd5c5c;
+}
+
+.add-section {
+    background: #1a1a1a;
+    padding: 20px;
+    border: 1px solid #3d3d3d;
+    margin-bottom: 30px;
+}
+
+.add-form {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 10px;
+    align-items: end;
+}
+</style>
+
+<div class="panel">
+    <h2>WHITELIST CONTROL</h2>
+    
+    <div id="whitelist-status" class="whitelist-status {{ 'enabled' if whitelist_enabled else 'disabled' }}">
+        <span class="status-indicator"></span>
+        <span class="status-text">
+            {% if whitelist_enabled %}
+            WHITELIST ACTIVE - ONLY AUTHORIZED IPs
+            {% else %}
+            WHITELIST DISABLED - ACCEPTING ALL SOURCES
+            {% endif %}
+        </span>
+        <button id="toggle-whitelist-btn" class="btn {{ 'btn-danger' if whitelist_enabled else 'btn-primary' }} toggle-btn" onclick="toggleWhitelist()">
+            {% if whitelist_enabled %}
+            DISABLE WHITELIST
+            {% else %}
+            ENABLE WHITELIST
+            {% endif %}
+        </button>
+    </div>
+</div>
+
+<div class="panel add-section">
+    <div class="section-title"><span style="color: #8fbc8f;">+</span> ADD IP TO WHITELIST</div>
+    
+    <form id="whitelist-form" class="add-form">
+        <div class="form-group">
+            <label>SOURCE IP</label>
+            <input type="text" id="new-ip" placeholder="e.g., 192.168.1.10" required pattern="^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$">
+        </div>
+        
+        <div class="form-group">
+            <label>DESCRIPTION</label>
+            <input type="text" id="new-description" placeholder="e.g., Tactical Workstation 1">
+        </div>
+        
+        <button type="submit" class="btn btn-primary">ADD</button>
+    </form>
+</div>
+
+{% if detected_ips %}
+<div class="panel" style="background: #1a1a1a;">
+    <div class="section-title"><span style="color: #bdb76b;">◉</span> DETECTED IPs FROM LOGS</div>
+    <p style="color: #808080; font-size: 0.85em; margin-bottom: 10px;">Click to quickly add to whitelist</p>
+    
+    <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+        {% for ip in detected_ips %}
+        {% set is_whitelisted = ip in whitelist|map(attribute='source_ip')|list %}
+        <button class="btn {{ 'btn-primary' if is_whitelisted else '' }}" 
+                onclick="{{ '' if is_whitelisted else 'selectIp(' + "'" + ip + "'" + ')' }}"
+                {{ 'disabled' if is_whitelisted else '' }}
+                title="{{ 'Already whitelisted' if is_whitelisted else 'Click to add' }}">
+            {{ ip }}
+            {% if is_whitelisted %}
+            <span style="color: #8fbc8f;">✓ AUTHORIZED</span>
+            {% endif %}
+        </button>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
+
+<div class="panel">
+    <div class="section-title"><span style="color: #8fbc8f;">⚡</span> AUTHORIZED IPs{% if whitelist_enabled %} (ALLOWED){% endif %}</div>
+    
+    <div class="table-container">
+        <table class="whitelist-table">
+            <thead>
+                <tr>
+                    <th>SOURCE IP</th>
+                    <th>DESCRIPTION</th>
+                    <th>ADDED</th>
+                    <th>ACTIONS</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for entry in whitelist %}
+                <tr data-ip="{{ entry.source_ip }}" class="{{ 'enabled-row' if entry.enabled }}">
+                    <td class="ip-cell">{{ entry.source_ip }}</td>
+                    <td>{{ entry.description or '-' }}</td>
+                    <td>{{ entry.created_at }}</td>
+                    <td>
+                        <button class="btn btn-danger btn-small" onclick="removeWhitelist('{{ entry.source_ip }}')">REMOVE</button>
+                    </td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="4" style="text-align: center; color: var(--text-muted);">NO IPs WHITELISTED{% if whitelist_enabled %} - ALL TRAFFIC WILL BE BLOCKED{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% if blocked_attempts %}
+<div class="panel blocked-section">
+    <div class="section-title"><span style="color: #cd5c5c;">⚠</span> BLOCKED ATTEMPTS (WHITELIST ACTIVE)</div>
+    
+    <p style="color: #cd5c5c; margin-bottom: 15px;">The following IPs attempted to send syslog but were blocked by the whitelist:</p>
+    
+    <div class="table-container blocked-table">
+        <table>
+            <thead>
+                <tr>
+                    <th>SOURCE IP</th>
+                    <th>ATTEMPTS</th>
+                    <th>LAST ATTEMPT</th>
+                    <th>ACTION</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for entry in blocked_attempts %}
+                <tr>
+                    <td class="ip-cell">{{ entry.source_ip }}</td>
+                    <td>{{ entry.count }}</td>
+                    <td>{{ entry.last_attempt }}</td>
+                    <td>
+                        <button class="btn btn-primary btn-small" onclick="selectIp('{{ entry.source_ip }}')">ALLOW</button>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function selectIp(ip) {
+    document.getElementById('new-ip').value = ip;
+    document.getElementById('new-description').focus();
+}
+
+async function toggleWhitelist() {
+    const statusDiv = document.getElementById('whitelist-status');
+    const isCurrentlyEnabled = statusDiv.classList.contains('enabled');
+    
+    try {
+        const response = await fetch('/api/whitelist', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: !isCurrentlyEnabled })
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            window.location.reload();
+        } else {
+            alert('Error: ' + data.error);
+        }
+    } catch (err) {
+        alert('Error toggling whitelist: ' + err.message);
+    }
+}
+
+async function addToWhitelist(ip, description) {
+    try {
+        const response = await fetch('/api/whitelist', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_ip: ip, description: description })
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            window.location.reload();
+        } else {
+            alert('Error: ' + data.error);
+        }
+    } catch (err) {
+        alert('Error adding to whitelist: ' + err.message);
+    }
+}
+
+async function removeWhitelist(ip) {
+    if (!confirm(`Remove ${ip} from whitelist?`)) return;
+    
+    try {
+        const response = await fetch('/api/whitelist', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_ip: ip })
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            window.location.reload();
+        } else {
+            alert('Error: ' + data.error);
+        }
+    } catch (err) {
+        alert('Error removing from whitelist: ' + err.message);
+    }
+}
+
+// Form submission
+document.getElementById('whitelist-form').addEventListener('submit', function(e) {
+    e.preventDefault();
+    
+    const ip = document.getElementById('new-ip').value.trim();
+    const description = document.getElementById('new-description').value.trim();
+    
+    if (!ip) {
+        alert('IP is required');
+        return;
+    }
+    
+    addToWhitelist(ip, description);
+});
+</script>
+{% endblock %}

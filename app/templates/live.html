@@ -1,0 +1,230 @@
+{% extends "base.html" %}
+
+{% block title %}LIVE // SYSLOG{% endblock %}
+
+{% block content %}
+<style>
+.live-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: #cd5c5c;
+    font-weight: bold;
+    animation: pulse 2s infinite;
+}
+
+@keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+}
+
+.live-dot {
+    width: 10px;
+    height: 10px;
+    background: #cd5c5c;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+.log-new {
+    animation: highlight 2s ease-out;
+}
+
+@keyframes highlight {
+    from { background: rgba(143, 188, 143, 0.3); }
+    to { background: transparent; }
+}
+
+.auto-scroll {
+    max-height: 70vh;
+    overflow-y: auto;
+}
+
+.status-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 15px;
+    background: #1a1a1a;
+    border: 1px solid #3d3d3d;
+    margin-bottom: 15px;
+}
+
+.paused-indicator {
+    color: #bdb76b;
+}
+</style>
+
+<div class="panel">
+    <h2>
+        <span class="live-indicator">
+            <span class="live-dot"></span>
+            LIVE FEED
+        </span>
+    </h2>
+    
+    <div class="status-bar">
+        <div>
+            <span id="connection-status">CONNECTED</span>
+            <span style="margin-left: 20px;" id="last-update"></span>
+        </div>
+        <div>
+            <button id="toggle-btn" class="btn" onclick="toggleLive()">PAUSE</button>
+            <a href="{{ url_for('logs') }}" class="btn btn-primary">BACK TO LOGS</a>
+        </div>
+    </div>
+    
+    <div id="log-container" class="auto-scroll">
+        <div id="no-logs" style="text-align: center; color: var(--text-muted); padding: 40px; display: none;">
+            WAITING FOR LOGS...
+        </div>
+        <table id="live-table">
+            <thead>
+                <tr>
+                    <th>TIME</th>
+                    <th>SEVERITY</th>
+                    <th>HOST/ALIAS</th>
+                    <th>FACILITY</th>
+                    <th>PROGRAM</th>
+                    <th>MESSAGE</th>
+                </tr>
+            </thead>
+            <tbody id="log-tbody">
+                {% for log in logs %}
+                <tr data-id="{{ log.id }}">
+                    <td>{{ log.timestamp }}</td>
+                    <td><span class="badge badge-{{ log.severity.lower() }}">{{ log.severity }}</span></td>
+                    <td>
+                        {% if log.alias != log.source_ip %}
+                            <span title="{{ log.source_ip }}">{{ log.alias }}</span>
+                        {% else %}
+                            {{ log.source_ip or log.hostname }}
+                        {% endif %}
+                    </td>
+                    <td>{{ log.facility or '-' }}</td>
+                    <td>{{ log.program or '-' }}</td>
+                    <td class="log-message" title="{{ log.message }}">{{ log.message }}</td>
+                </tr>
+                {% else %}
+                <tr id="empty-row">
+                    <td colspan="6" style="text-align: center; color: var(--text-muted);">WAITING FOR INCOMING LOGS...</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let isLive = true;
+let lastId = 0;
+let intervalId = null;
+let isPaused = false;
+
+function getLastId() {
+    const rows = document.querySelectorAll('#log-tbody tr[data-id]');
+    if (rows.length > 0) {
+        const ids = Array.from(rows).map(r => parseInt(r.dataset.id));
+        return Math.max(...ids);
+    }
+    return 0;
+}
+
+function formatTime(timestamp) {
+    const date = new Date(timestamp);
+    return date.toLocaleTimeString('en-GB', { hour12: false });
+}
+
+function createLogRow(log) {
+    const tr = document.createElement('tr');
+    tr.dataset.id = log.id;
+    tr.className = 'log-new';
+    
+    const alias = log.alias || log.source_ip || log.hostname;
+    const displayAlias = log.alias !== log.source_ip ? 
+        `<span title="${log.source_ip}">${log.alias}</span>` : 
+        (log.source_ip || log.hostname);
+    
+    tr.innerHTML = `
+        <td>${formatTime(log.timestamp)}</td>
+        <td><span class="badge badge-${log.severity.toLowerCase()}">${log.severity}</span></td>
+        <td>${displayAlias}</td>
+        <td>${log.facility || '-'}</td>
+        <td>${log.program || '-'}</td>
+        <td class="log-message" title="${log.message}">${log.message}</td>
+    `;
+    return tr;
+}
+
+async function fetchNewLogs() {
+    if (isPaused) return;
+    
+    try {
+        const response = await fetch(`/api/live-logs?last_id=${lastId}`);
+        const logs = await response.json();
+        
+        if (logs.length > 0) {
+            const tbody = document.getElementById('log-tbody');
+            const emptyRow = document.getElementById('empty-row');
+            if (emptyRow) emptyRow.remove();
+            
+            // Add new rows at the top
+            logs.reverse().forEach(log => {
+                const row = createLogRow(log);
+                tbody.insertBefore(row, tbody.firstChild);
+            });
+            
+            // Update last ID
+            lastId = Math.max(lastId, ...logs.map(l => l.id));
+            
+            // Keep max 100 rows
+            while (tbody.children.length > 100) {
+                tbody.removeChild(tbody.lastChild);
+            }
+            
+            // Update status
+            document.getElementById('last-update').textContent = `LAST: ${new Date().toLocaleTimeString()}`;
+            
+            // Auto-scroll if at top
+            const container = document.getElementById('log-container');
+            if (container.scrollTop === 0) {
+                container.scrollTop = 0;
+            }
+        }
+        
+        document.getElementById('connection-status').textContent = 'CONNECTED';
+        document.getElementById('connection-status').style.color = '#8fbc8f';
+    } catch (err) {
+        document.getElementById('connection-status').textContent = 'DISCONNECTED';
+        document.getElementById('connection-status').style.color = '#cd5c5c';
+    }
+}
+
+function toggleLive() {
+    isPaused = !isPaused;
+    const btn = document.getElementById('toggle-btn');
+    const status = document.getElementById('connection-status');
+    
+    if (isPaused) {
+        btn.textContent = 'RESUME';
+        status.textContent = 'PAUSED';
+        status.style.color = '#bdb76b';
+    } else {
+        btn.textContent = 'PAUSE';
+        status.textContent = 'CONNECTED';
+        status.style.color = '#8fbc8f';
+    }
+}
+
+// Initialize
+lastId = getLastId();
+intervalId = setInterval(fetchNewLogs, 2000);
+
+// Cleanup on page leave
+window.addEventListener('beforeunload', () => {
+    if (intervalId) clearInterval(intervalId);
+});
+</script>
+{% endblock %}

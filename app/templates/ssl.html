@@ -1,0 +1,243 @@
+{% extends "base.html" %}
+
+{% block title %}SSL CERTIFICATES // SYSLOG{% endblock %}
+
+{% block content %}
+<style>
+.cert-status {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    padding: 20px;
+    margin-bottom: 20px;
+    border: 2px solid;
+}
+
+.cert-status.valid {
+    background: #2d4a2d;
+    border-color: #4a7a4a;
+}
+
+.cert-status.warning {
+    background: #3d3d2d;
+    border-color: #7a7a4a;
+}
+
+.cert-status.error {
+    background: #4a2d2d;
+    border-color: #7a4a4a;
+}
+
+.status-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: bold;
+}
+
+.valid .status-icon {
+    background: #8fbc8f;
+    color: #1a1a1a;
+}
+
+.warning .status-icon {
+    background: #bdb76b;
+    color: #1a1a1a;
+}
+
+.error .status-icon {
+    background: #cd5c5c;
+    color: #1a1a1a;
+}
+
+.status-text {
+    font-size: 1.2em;
+    font-weight: bold;
+    text-transform: uppercase;
+}
+
+.cert-info-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 15px;
+}
+
+.info-item {
+    background: #1a1a1a;
+    padding: 15px;
+    border: 1px solid #3d3d3d;
+}
+
+.info-label {
+    color: #808080;
+    font-size: 0.8em;
+    text-transform: uppercase;
+    margin-bottom: 5px;
+}
+
+.info-value {
+    color: #d4d4d4;
+    font-family: 'Courier New', monospace;
+    word-break: break-all;
+}
+
+.info-value.cert-type {
+    color: #8fbc8f;
+    font-weight: bold;
+}
+
+.info-value.fingerprint {
+    font-size: 0.85em;
+    color: #87ceeb;
+}
+
+.actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 20px;
+}
+
+.cert-textarea {
+    width: 100%;
+    min-height: 200px;
+    background: #1a1a1a;
+    border: 1px solid #3d3d3d;
+    color: #d4d4d4;
+    font-family: 'Courier New', monospace;
+    font-size: 12px;
+    padding: 10px;
+}
+
+.upload-section {
+    background: #1a1a1a;
+    padding: 20px;
+    border: 1px solid #3d3d3d;
+    margin-top: 20px;
+}
+</style>
+
+<div class="panel">
+    <h2>SSL CERTIFICATE STATUS</h2>
+    
+    {% if cert_info.exists %}
+    <div class="cert-status {{ 'warning' if cert_info.is_self_signed else 'valid' }}">
+        <span class="status-icon">{{ '⚠' if cert_info.is_self_signed else '✓' }}</span>
+        <span class="status-text">
+            {% if cert_info.is_self_signed %}
+            SELF-SIGNED CERTIFICATE ACTIVE
+            {% else %}
+            CUSTOM CERTIFICATE ACTIVE
+            {% endif %}
+        </span>
+    </div>
+    
+    <div class="cert-info-grid">
+        <div class="info-item">
+            <div class="info-label">Certificate Type</div>
+            <div class="info-value cert-type">{{ cert_info.type }}</div>
+        </div>
+        
+        <div class="info-item">
+            <div class="info-label">Container / CN</div>
+            <div class="info-value">{{ cert_info.container_name }}</div>
+        </div>
+        
+        <div class="info-item">
+            <div class="info-label">Subject</div>
+            <div class="info-value">{{ cert_info.subject or 'N/A' }}</div>
+        </div>
+        
+        <div class="info-item">
+            <div class="info-label">Issuer</div>
+            <div class="info-value">{{ cert_info.issuer or 'N/A' }}</div>
+        </div>
+        
+        <div class="info-item">
+            <div class="info-label">Valid From</div>
+            <div class="info-value">{{ cert_info.not_before or 'N/A' }}</div>
+        </div>
+        
+        <div class="info-item">
+            <div class="info-label">Valid Until</div>
+            <div class="info-value">{{ cert_info.not_after or 'N/A' }}</div>
+        </div>
+        
+        <div class="info-item" style="grid-column: 1 / -1;">
+            <div class="info-label">SHA-256 Fingerprint</div>
+            <div class="info-value fingerprint">{{ cert_info.fingerprint or 'N/A' }}</div>
+        </div>
+    </div>
+    
+    {% else %}
+    <div class="cert-status error">
+        <span class="status-icon">✗</span>
+        <span class="status-text">NO CERTIFICATE FOUND</span>
+    </div>
+    
+    <p style="color: #cd5c5c; margin: 20px 0;">Certificate will be auto-generated on next restart.</p>
+    
+    {% endif %}
+</div>
+
+<div class="panel">
+    <h2>CERTIFICATE MANAGEMENT</h2>
+    
+    <div class="upload-section">
+        <div class="section-title" style="color: #bdb76b; margin-bottom: 15px; text-transform: uppercase;">Generate New Self-Signed Certificate</div>
+        
+        <p style="color: #808080; margin-bottom: 15px;">This will create a new ECDSA P-256 certificate based on the container hostname.</p>
+        
+        <div class="actions">
+            <form method="POST" action="/api/ssl/regenerate" onsubmit="return confirm('Generate new certificate? This will replace the current certificate.')">
+                <button type="submit" class="btn btn-primary">REGENERATE SELF-SIGNED CERT</button>
+            </form>
+        </div>
+    </div>
+    
+    <div class="upload-section" style="margin-top: 30px;">
+        <div class="section-title" style="color: #8fbc8f; margin-bottom: 15px; text-transform: uppercase;">Upload Custom Certificate</div>
+        
+        <p style="color: #808080; margin-bottom: 15px;">Upload your own certificate and private key. Both must be in PEM format.</p>
+        
+        <form method="POST" action="/api/ssl/upload">
+            <div class="form-group">
+                <label>Certificate (PEM format)</label>
+                <textarea name="cert" class="cert-textarea" placeholder="-----BEGIN CERTIFICATE-----..."></textarea>
+            </div>
+            
+            <div class="form-group">
+                <label>Private Key (PEM format)</label>
+                <textarea name="key" class="cert-textarea" placeholder="-----BEGIN EC PRIVATE KEY-----..."></textarea>
+            </div>
+            
+            <button type="submit" class="btn btn-primary">UPLOAD CUSTOM CERT</button>
+        </form>
+    </div>
+</div>
+
+<div class="panel" style="background: #1a1a1a;">
+    <h2>SSL CONFIGURATION HELP</h2>
+    
+    <div style="color: #808080; font-size: 0.9em; line-height: 1.6;">
+        <p><strong style="color: #8fbc8f;">Option 1: Volume Mount (Recommended)</strong></p>
+        <pre style="background: #0d0d0d; padding: 10px; margin: 10px 0; overflow-x: auto;">
+volumes:
+  - ./certs/custom.crt:/app/certs/custom.crt:ro
+  - ./certs/custom.key:/app/certs/custom.key:ro
+        </pre>
+        
+        <p style="margin-top: 20px;"><strong style="color: #8fbc8f;">Option 2: Environment Variables</strong></p>
+        <pre style="background: #0d0d0d; padding: 10px; margin: 10px 0; overflow-x: auto;">
+environment:
+  - SSL_CERT=/path/to/cert.pem
+  - SSL_KEY=/path/to/key.pem
+        </pre>
+        
+        <p style="margin-top: 20px;"><strong style="color: #bdb76b;">Option 3: Auto-Generated (Default)</strong></p>
+        <p>If no certificate is provided, an ECDSA P-256 self-signed certificate will be automatically generated using the container hostname as the CN.</p>
+    </div>
+</div>
+{% endblock %}

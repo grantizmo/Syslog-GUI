@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+
+{% block title %}DASHBOARD // SYSLOG{% endblock %}
+
+{% block content %}
+<!-- Stats Overview -->
+<div class="stats-grid">
+    <div class="stat-card">
+        <div class="stat-value">{{ stats.total }}</div>
+        <div class="stat-label">TOTAL EVENTS (24H)</div>
+    </div>
+    <div class="stat-card error">
+        <div class="stat-value">{{ stats.error }}</div>
+        <div class="stat-label">ERRORS</div>
+    </div>
+    <div class="stat-card warning">
+        <div class="stat-value">{{ stats.warning }}</div>
+        <div class="stat-label">WARNINGS</div>
+    </div>
+    <div class="stat-card info">
+        <div class="stat-value">{{ stats.info }}</div>
+        <div class="stat-label">INFO</div>
+    </div>
+</div>
+
+<!-- Charts -->
+<div class="chart-grid">
+    {% if charts.severity %}
+    <div class="chart-container">
+        {{ charts.severity | safe }}
+    </div>
+    {% endif %}
+    
+    {% if charts.timeline %}
+    <div class="chart-container" style="grid-column: 1 / -1;">
+        {{ charts.timeline | safe }}
+    </div>
+    {% endif %}
+</div>
+
+<!-- Quick Actions -->
+<div class="panel">
+    <h2>QUICK ACTIONS</h2>
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="{{ url_for('logs') }}?severity=ERROR" class="btn btn-danger">VIEW ERRORS</a>
+        <a href="{{ url_for('logs') }}?severity=WARNING" class="btn btn-primary">VIEW WARNINGS</a>
+        <a href="{{ url_for('logs') }}" class="btn">VIEW ALL LOGS</a>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}SYSLOG MONITOR{% endblock %}</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        
+        :root {
+            --bg-dark: #1a1a1a;
+            --bg-panel: #252525;
+            --bg-header: #2d2d2d;
+            --border-color: #3d3d3d;
+            --border-bright: #4a4a4a;
+            --text-main: #d4d4d4;
+            --text-muted: #808080;
+            --accent-green: #8fbc8f;
+            --accent-yellow: #bdb76b;
+            --accent-red: #cd5c5c;
+            --accent-blue: #87ceeb;
+            --accent-purple: #da70d6;
+        }
+        
+        body {
+            font-family: 'Courier New', 'Consolas', monospace;
+            background: var(--bg-dark);
+            min-height: 100vh;
+            color: var(--text-main);
+            line-height: 1.6;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        
+        /* Header */
+        .header {
+            background: var(--bg-header);
+            border: 2px solid var(--border-bright);
+            padding: 20px;
+            margin-bottom: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        
+        .header h1 {
+            color: var(--accent-green);
+            font-size: 1.8em;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+        
+        .header .subtitle {
+            color: var(--text-muted);
+            font-size: 0.9em;
+            text-transform: uppercase;
+        }
+        
+        .header .user-info {
+            text-align: right;
+        }
+        
+        .header .user-info span {
+            color: var(--accent-yellow);
+        }
+        
+        /* Navigation */
+        .nav {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            padding: 15px;
+            background: var(--bg-header);
+            border: 1px solid var(--border-color);
+        }
+        
+        .nav a {
+            color: var(--text-main);
+            text-decoration: none;
+            padding: 10px 20px;
+            border: 1px solid var(--border-color);
+            background: var(--bg-panel);
+            text-transform: uppercase;
+            font-size: 0.85em;
+            letter-spacing: 1px;
+            transition: all 0.2s;
+        }
+        
+        .nav a:hover, .nav a.active {
+            border-color: var(--accent-green);
+            color: var(--accent-green);
+        }
+        
+        /* Panels */
+        .panel {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-color);
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        
+        .panel h2 {
+            color: var(--accent-green);
+            font-size: 1.1em;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 10px;
+            margin-bottom: 15px;
+        }
+        
+        /* Stats Grid */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+        
+        .stat-card {
+            background: var(--bg-dark);
+            border: 1px solid var(--border-color);
+            padding: 20px;
+            text-align: center;
+        }
+        
+        .stat-card .stat-value {
+            font-size: 2.5em;
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+        
+        .stat-card .stat-label {
+            color: var(--text-muted);
+            text-transform: uppercase;
+            font-size: 0.8em;
+            letter-spacing: 1px;
+        }
+        
+        .stat-card.error .stat-value { color: var(--accent-red); }
+        .stat-card.warning .stat-value { color: var(--accent-yellow); }
+        .stat-card.info .stat-value { color: var(--accent-green); }
+        .stat-card.hosts .stat-value { color: var(--accent-blue); }
+        
+        /* Buttons */
+        .btn {
+            display: inline-block;
+            padding: 8px 16px;
+            border: 1px solid var(--border-color);
+            background: var(--bg-header);
+            color: var(--text-main);
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 12px;
+            text-transform: uppercase;
+            text-decoration: none;
+            transition: all 0.2s;
+        }
+        
+        .btn:hover {
+            border-color: var(--accent-green);
+            color: var(--accent-green);
+        }
+        
+        .btn-primary {
+            background: #2d4a2d;
+            border-color: #4a7a4a;
+            color: var(--accent-green);
+        }
+        
+        .btn-primary:hover {
+            background: #3d5a3d;
+        }
+        
+        .btn-danger {
+            background: #4a2d2d;
+            border-color: #7a4a4a;
+            color: var(--accent-red);
+        }
+        
+        .btn-danger:hover {
+            border-color: var(--accent-red);
+        }
+        
+        /* Forms */
+        .form-group {
+            margin-bottom: 15px;
+        }
+        
+        label {
+            display: block;
+            margin-bottom: 5px;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            font-size: 0.85em;
+        }
+        
+        input[type="text"],
+        input[type="password"],
+        input[type="number"],
+        select {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid var(--border-color);
+            background: var(--bg-dark);
+            color: var(--text-main);
+            font-family: inherit;
+            font-size: 14px;
+        }
+        
+        input:focus, select:focus {
+            outline: none;
+            border-color: var(--accent-green);
+        }
+        
+        /* Login */
+        .login-container {
+            max-width: 400px;
+            margin: 100px auto;
+            padding: 30px;
+            background: var(--bg-panel);
+            border: 2px solid var(--border-bright);
+        }
+        
+        .login-container h2 {
+            color: var(--accent-green);
+            text-align: center;
+            margin-bottom: 20px;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+        
+        .flash-messages {
+            margin-bottom: 15px;
+        }
+        
+        .flash-message {
+            padding: 10px;
+            margin-bottom: 10px;
+            border: 1px solid;
+        }
+        
+        .flash-message.error {
+            background: #4a2d2d;
+            border-color: #7a4a4a;
+            color: var(--accent-red);
+        }
+        
+        .flash-message.success {
+            background: #2d4a2d;
+            border-color: #4a7a4a;
+            color: var(--accent-green);
+        }
+        
+        /* Tables */
+        .table-container {
+            overflow-x: auto;
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+        
+        th {
+            background: var(--bg-header);
+            color: var(--accent-green);
+            text-align: left;
+            padding: 12px;
+            text-transform: uppercase;
+            font-size: 0.85em;
+            letter-spacing: 1px;
+            border-bottom: 2px solid var(--border-bright);
+        }
+        
+        td {
+            padding: 12px;
+            border-bottom: 1px solid var(--border-color);
+        }
+        
+        tr:hover td {
+            background: rgba(143, 188, 143, 0.05);
+        }
+        
+        /* Severity badges */
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            font-size: 0.75em;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        
+        .badge-error { background: #4a2d2d; color: var(--accent-red); }
+        .badge-warning { background: #3d3d2d; color: var(--accent-yellow); }
+        .badge-info { background: #2d4a2d; color: var(--accent-green); }
+        .badge-debug { background: #2d3d4a; color: var(--accent-blue); }
+        
+        /* Charts */
+        .chart-container {
+            background: var(--bg-dark);
+            border: 1px solid var(--border-color);
+            padding: 15px;
+            margin-bottom: 20px;
+        }
+        
+        .chart-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+            gap: 20px;
+        }
+        
+        /* Filters */
+        .filters {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 15px;
+            padding: 15px;
+            background: var(--bg-header);
+        }
+        
+        .filters select,
+        .filters input {
+            width: auto;
+            min-width: 150px;
+        }
+        
+        /* Pagination */
+        .pagination {
+            display: flex;
+            justify-content: center;
+            gap: 10px;
+            margin-top: 20px;
+            padding: 15px;
+        }
+        
+        .pagination a {
+            color: var(--text-main);
+            text-decoration: none;
+            padding: 8px 12px;
+            border: 1px solid var(--border-color);
+            background: var(--bg-header);
+        }
+        
+        .pagination a:hover {
+            border-color: var(--accent-green);
+            color: var(--accent-green);
+        }
+        
+        /* Footer */
+        .footer {
+            text-align: center;
+            color: var(--text-muted);
+            font-size: 0.8em;
+            padding: 20px;
+            border-top: 1px solid var(--border-color);
+            margin-top: 40px;
+        }
+        
+        /* Log message preview */
+        .log-message {
+            max-width: 400px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        
+        .log-message:hover {
+            white-space: normal;
+            overflow: visible;
+        }
+    </style>
+    {% block extra_css %}{% endblock %}
+</head>
+<body>
+    {% if current_user.is_authenticated %}
+    <div class="container">
+        <div class="header">
+            <div>
+                <h1>// SYSLOG MONITOR</h1>
+                <span class="subtitle">TACTICAL LOG ANALYSIS SYSTEM</span>
+            </div>
+            <div class="user-info">
+                <div>OPERATOR: <span>{{ current_user.username }}</span></div>
+                <a href="{{ url_for('logout') }}" class="btn btn-danger" style="margin-top: 10px;">LOGOUT</a>
+            </div>
+        </div>
+        
+        <nav class="nav">
+            <a href="{{ url_for('dashboard') }}" class="{% if request.endpoint == 'dashboard' %}active{% endif %}">DASHBOARD</a>
+            <a href="{{ url_for('logs') }}" class="{% if request.endpoint == 'logs' %}active{% endif %}">VIEW LOGS</a>
+            <a href="{{ url_for('logs', live=1) }}" class="{% if request.endpoint == 'logs' and request.args.get('live') %}active{% endif %}">LIVE VIEW</a>
+            <a href="{{ url_for('aliases') }}" class="{% if request.endpoint == 'aliases' %}active{% endif %}">HOST ALIASES</a>
+            <a href="{{ url_for('whitelist') }}" class="{% if request.endpoint == 'whitelist' %}active{% endif %}">WHITELIST</a>
+            <a href="{{ url_for('ssl_page') }}" class="{% if request.endpoint == 'ssl_page' %}active{% endif %}">SSL CERT</a>
+        </nav>
+    </div>
+    {% endif %}
+    
+    <div class="container">
+        {% block content %}{% endblock %}
+    </div>
+    
+    <div class="container">
+        <div class="footer">
+            SYSLOG MONITOR // HTTPS PORT 8443 // CLASSIFIED: UNCLASSIFIED
+        </div>
+    </div>
+    
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

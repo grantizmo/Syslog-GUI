@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block title %}AUTH // SYSLOG{% endblock %}
+
+{% block content %}
+<div class="login-container">
+    <h2>AUTHORIZATION REQUIRED</h2>
+    
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <div class="flash-messages">
+            {% for category, message in messages %}
+            <div class="flash-message {{ category }}">{{ message }}</div>
+            {% endfor %}
+        </div>
+        {% endif %}
+    {% endwith %}
+    
+    <form method="POST" action="{{ url_for('login') }}">
+        <div class="form-group">
+            <label>CALLSIGN / USERNAME</label>
+            <input type="text" name="username" placeholder="Enter username" required autofocus>
+        </div>
+        
+        <div class="form-group">
+            <label>ACCESS CODE / PASSWORD</label>
+            <input type="password" name="password" placeholder="Enter password" required>
+        </div>
+        
+        <button type="submit" class="btn btn-primary" style="width: 100%;">AUTHENTICATE</button>
+    </form>
+    
+    <div style="margin-top: 20px; text-align: center; color: var(--text-muted); font-size: 0.85em;">
+        <p>TACTICAL SYSTEM ACCESS</p>
+        <p style="margin-top: 10px;">UNAUTHORIZED ACCESS PROHIBITED</p>
+    </div>
+</div>
+{% endblock %}

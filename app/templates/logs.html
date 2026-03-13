@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+
+{% block title %}LOG VIEWER // SYSLOG{% endblock %}
+
+{% block content %}
+<style>
+.ip-cell {
+    font-family: 'Courier New', monospace;
+    color: #87ceeb;
+}
+
+.alias-cell {
+    font-weight: bold;
+    color: #8fbc8f;
+}
+
+.section-title {
+    color: #bdb76b;
+    margin-bottom: 15px;
+    font-size: 0.9em;
+    text-transform: uppercase;
+}
+</style>
+
+<div class="panel">
+    <h2>FILTER OPERATIONS</h2>
+    <form method="GET" action="{{ url_for('logs') }}" class="filters">
+        <select name="severity">
+            <option value="">ALL SEVERITIES</option>
+            <option value="ERROR" {% if severity == 'ERROR' %}selected{% endif %}%>ERROR</option>
+            <option value="WARNING" {% if severity == 'WARNING' %}selected{% endif %}%>WARNING</option>
+            <option value="INFO" {% if severity == 'INFO' %}selected{% endif %}%>INFO</option>
+            <option value="DEBUG" {% if severity == 'DEBUG' %}selected{% endif %}%>DEBUG</option>
+        </select>
+        
+        <input type="text" name="search" placeholder="SEARCH LOGS..." value="{{ search or '' }}">
+        
+        <button type="submit" class="btn btn-primary">APPLY FILTER</button>
+        <a href="{{ url_for('logs') }}" class="btn">CLEAR</a>
+    </form>
+</div>
+
+{% if used_ips %}
+<div class="panel" style="background: #1a1a1a;">
+    <div class="section-title"><span style="color: #bdb76b;">◉</span> DETECTED IPs FROM LOGS</div>
+    <p style="color: #808080; font-size: 0.85em; margin-bottom: 10px;">Click a detected IP to manage its alias</p>
+    
+    <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+        {% for ip in used_ips %}
+        <a href="{{ url_for('aliases') }}?ip={{ ip }}" class="btn" title="Manage alias">
+            {{ ip }}
+            {% if ip in aliases %}
+            <span style="color: #8fbc8f;">→ {{ aliases[ip] }}</span>
+            {% else %}
+            <span style="color: #808080;">(unassigned)</span>
+            {% endif %}
+        </a>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
+
+<div class="panel">
+    <h2>SYSTEM LOGS</h2>
+    
+    <div class="table-container">
+        <table>
+            <thead>
+                <tr>
+                    <th>TIMESTAMP</th>
+                    <th>SEVERITY</th>
+                    <th>HOST/ALIAS</th>
+                    <th>FACILITY</th>
+                    <th>PROGRAM</th>
+                    <th>MESSAGE</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for log in logs %}
+                <tr>
+                    <td>{{ log.timestamp }}</td>
+                    <td>
+                        <span class="badge badge-{{ log.severity.lower() }}">{{ log.severity }}</span>
+                    </td>
+                    <td class="ip-cell">
+                        {% if log.alias and log.alias != log.source_ip %}
+                            <span class="alias-cell" title="{{ log.source_ip }}">{{ log.alias }}</span>
+                        {% else %}
+                            {{ log.source_ip or log.hostname or 'unknown' }}
+                        {% endif %}
+                    </td>
+                    <td>{{ log.facility or '-' }}</td>
+                    <td>{{ log.program or '-' }}</td>
+                    <td class="log-message" title="{{ log.message }}">{{ log.message }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="6" style="text-align: center; color: var(--text-muted);">NO LOGS FOUND</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    
+    <div class="pagination">
+        {% if page > 1 %}
+        <a href="{{ url_for('logs') }}?page={{ page-1 }}{% if severity %}&severity={{ severity }}{% endif %}{% if search %}&search={{ search }}{% endif %}">&larr; PREVIOUS</a>
+        {% endif %}
+        <span style="padding: 8px 12px; border: 1px solid var(--border-color);">PAGE {{ page }}</span>
+        <a href="{{ url_for('logs') }}?page={{ page+1 }}{% if severity %}&severity={{ severity }}{% endif %}{% if search %}&search={{ search }}{% endif %}">NEXT &rarr;</a>
+    </div>
+</div>
+{% endblock %}
