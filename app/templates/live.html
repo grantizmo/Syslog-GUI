@@ -70,7 +70,7 @@
         </div>
         <div>
             <button id="toggle-btn" class="btn" onclick="toggleLive()">PAUSE</button>
-            <a href="{{ url_for('logs') }}" class="btn btn-primary">BACK TO LOGS</a>
+            <a href="{{ url_for('logs', severity=severity, hostname=hostname, search=search) }}" class="btn btn-primary">BACK TO LOGS</a>
         </div>
     </div>
     
@@ -133,9 +133,17 @@ function getLastId() {
 }
 
 function formatTime(timestamp) {
-    const date = new Date(timestamp);
-    return date.toLocaleTimeString('en-GB', { hour12: false });
+    // Stored as "YYYY-MM-DD HH:MM:SS.ffffff" (or ISO with "T"), which some
+    // browsers can't parse with new Date(): take the time part directly
+    const match = String(timestamp || '').match(/(\d{2}:\d{2}:\d{2})/);
+    return match ? match[1] : String(timestamp || '');
 }
+
+// Filters the page was opened with (from the Logs page) also apply to updates
+const liveFilters = new URLSearchParams();
+{% if severity %}liveFilters.set('severity', {{ severity|tojson }});{% endif %}
+{% if hostname %}liveFilters.set('hostname', {{ hostname|tojson }});{% endif %}
+{% if search %}liveFilters.set('search', {{ search|tojson }});{% endif %}
 
 function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, c => (
@@ -169,7 +177,9 @@ async function fetchNewLogs() {
     if (isPaused) return;
     
     try {
-        const response = await fetch(`/api/live-logs?last_id=${lastId}`);
+        liveFilters.set('last_id', lastId);
+        const response = await fetch(`/api/live-logs?${liveFilters.toString()}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const logs = await response.json();
         
         if (logs.length > 0) {

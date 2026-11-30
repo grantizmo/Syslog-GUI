@@ -7,10 +7,13 @@ import socket
 import sqlite3
 import os
 import re
+import time
 from datetime import datetime
 import threading
 
 DB_PATH = os.environ.get('SQLITE_DB', '/app/data/syslog.db')
+DB_TIMEOUT = 30          # seconds to wait if the DB is busy (e.g. during compaction) instead of dropping logs
+WHITELIST_REFRESH = 5    # seconds between re-reading whitelist settings set in the web UI
 
 def init_db():
     """Initialize database"""
@@ -29,21 +32,71 @@ def init_db():
             program TEXT
         )
     ''')
+    # Tables the whitelist check reads/writes (also created by the web app)
+    cursor.execute('''CREATE TABLE IF NOT EXISTS whitelist (id INTEGER PRIMARY KEY AUTOINCREMENT, source_ip TEXT UNIQUE NOT NULL, description TEXT, enabled INTEGER DEFAULT 1, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS blocked_sources (source_ip TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, first_seen DATETIME, last_seen DATETIME, last_message TEXT)''')
     conn.commit()
     conn.close()
     print(f"Database initialized at {DB_PATH}")
+
+# ---- Whitelist enforcement ----
+_whitelist_lock = threading.Lock()
+_whitelist = {'enabled': False, 'ips': set(), 'checked': 0.0}
+
+def whitelist_allows(ip):
+    """True if the whitelist is off, or ip is an enabled whitelist entry.
+    Settings are cached and re-read every WHITELIST_REFRESH seconds."""
+    now = time.monotonic()
+    with _whitelist_lock:
+        if now - _whitelist['checked'] > WHITELIST_REFRESH:
+            try:
+                conn = sqlite3.connect(DB_PATH, timeout=DB_TIMEOUT)
+                row = conn.execute("SELECT value FROM config WHERE key = 'whitelist_enabled'").fetchone()
+                ips = {r[0] for r in conn.execute('SELECT source_ip FROM whitelist WHERE enabled = 1')}
+                conn.close()
+                _whitelist['enabled'] = bool(row) and (row[0] or '').lower() == 'true'
+                _whitelist['ips'] = ips
+            except sqlite3.Error as e:
+                # Keep the previous settings rather than silently opening up
+                print(f"Whitelist read error (keeping previous settings): {e}")
+            _whitelist['checked'] = now
+        return (not _whitelist['enabled']) or ip in _whitelist['ips']
+
+def record_blocked(ip, message):
+    """Count a message dropped by the whitelist, for the Whitelist page"""
+    now = datetime.now()
+    try:
+        conn = sqlite3.connect(DB_PATH, timeout=DB_TIMEOUT)
+        conn.execute('''
+            INSERT INTO blocked_sources (source_ip, attempts, first_seen, last_seen, last_message)
+            VALUES (?, 1, ?, ?, ?)
+            ON CONFLICT(source_ip) DO UPDATE SET
+                attempts = attempts + 1, last_seen = excluded.last_seen, last_message = excluded.last_message
+        ''', (ip, now, now, message[:500]))
+        conn.commit()
+        conn.close()
+    except sqlite3.Error as e:
+        print(f"Error recording blocked source {ip}: {e}")
 
 class SyslogHandler(socketserver.BaseRequestHandler):
     def handle(self):
         data = self.request[0].strip()
         client_ip = self.client_address[0]
-        
+
         try:
             message = data.decode('utf-8', errors='replace')
-            self.parse_and_store(message, client_ip)
+            self.accept(message, client_ip)
         except Exception as e:
             print(f"Error handling syslog: {e}")
-    
+
+    def accept(self, message, source_ip):
+        """Store the message if the whitelist allows its sender, else record the block"""
+        if whitelist_allows(source_ip):
+            self.parse_and_store(message, source_ip)
+        else:
+            record_blocked(source_ip, message)
+
     def parse_and_store(self, message, source_ip):
         """Parse RFC 3164 syslog message and store in DB"""
         # RFC 3164 format: <PRI>TIMESTAMP HOSTNAME PROGRAM[PID]: MESSAGE
@@ -62,9 +115,11 @@ class SyslogHandler(socketserver.BaseRequestHandler):
             facility_num = pri // 8
             severity_num = pri % 8
             
+            # RFC 5424 facility codes 0-23 ("clock" at 15 was missing, which
+            # shifted every localN by one and dropped local7)
             facilities = ['kern', 'user', 'mail', 'daemon', 'auth', 'syslog', 'lpr', 'news',
-                         'uucp', 'cron', 'authpriv', 'ftp', 'ntp', 'audit', 'alert', 'local0',
-                         'local1', 'local2', 'local3', 'local4', 'local5', 'local6', 'local7']
+                         'uucp', 'cron', 'authpriv', 'ftp', 'ntp', 'audit', 'alert', 'clock',
+                         'local0', 'local1', 'local2', 'local3', 'local4', 'local5', 'local6', 'local7']
             severities = ['EMERG', 'ALERT', 'CRIT', 'ERROR', 'WARNING', 'NOTICE', 'INFO', 'DEBUG']
             
             facility = facilities[facility_num] if facility_num < len(facilities) else 'user'
@@ -103,7 +158,7 @@ class SyslogHandler(socketserver.BaseRequestHandler):
         
         # Store in database
         try:
-            conn = sqlite3.connect(DB_PATH)
+            conn = sqlite3.connect(DB_PATH, timeout=DB_TIMEOUT)
             cursor = conn.cursor()
             cursor.execute('''
                 INSERT INTO logs (timestamp, hostname, facility, severity, message, source_ip, program)
@@ -120,7 +175,8 @@ class SyslogTCPHandler(socketserver.StreamRequestHandler):
     octet counting ("<len> <msg>", RFC 6587) or by newlines."""
     MAX_MSG = 65536
 
-    # Same parser as UDP
+    # Same whitelist check and parser as UDP
+    accept = SyslogHandler.accept
     parse_and_store = SyslogHandler.parse_and_store
 
     def handle(self):
@@ -155,7 +211,7 @@ class SyslogTCPHandler(socketserver.StreamRequestHandler):
 
                 message = frame.decode('utf-8', errors='replace').strip()
                 if message:
-                    self.parse_and_store(message, client_ip)
+                    self.accept(message, client_ip)
         except (ConnectionError, OSError):
             pass
         except Exception as e:
@@ -163,6 +219,7 @@ class SyslogTCPHandler(socketserver.StreamRequestHandler):
 
 class ThreadedUDPServer(socketserver.ThreadingMixIn, socketserver.UDPServer):
     daemon_threads = True
+    max_packet_size = 65535  # default 8192 silently truncated longer messages
 
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True

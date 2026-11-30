@@ -116,7 +116,7 @@
         <span class="status-indicator"></span>
         <span class="status-text">
             {% if whitelist_enabled %}
-            WHITELIST ACTIVE - ONLY AUTHORIZED IPs
+            WHITELIST ACTIVE - ONLY AUTHORIZED IPs (CHANGES APPLY WITHIN 5 SECONDS)
             {% else %}
             WHITELIST DISABLED - ACCEPTING ALL SOURCES
             {% endif %}
@@ -206,10 +206,13 @@
 
 {% if blocked_attempts %}
 <div class="panel blocked-section">
-    <div class="section-title"><span style="color: #cd5c5c;">⚠</span> BLOCKED ATTEMPTS (WHITELIST ACTIVE)</div>
-    
-    <p style="color: #cd5c5c; margin-bottom: 15px;">The following IPs attempted to send syslog but were blocked by the whitelist:</p>
-    
+    <div class="section-title" style="display: flex; justify-content: space-between; align-items: center;">
+        <span><span style="color: #cd5c5c;">⚠</span> BLOCKED ATTEMPTS</span>
+        <button type="button" class="btn btn-small" onclick="clearBlocked()">CLEAR LIST</button>
+    </div>
+
+    <p style="color: #cd5c5c; margin-bottom: 15px;">The following IPs sent syslog that was dropped by the whitelist (not stored):</p>
+
     <div class="table-container blocked-table">
         <table>
             <thead>
@@ -217,6 +220,7 @@
                     <th>SOURCE IP</th>
                     <th>ATTEMPTS</th>
                     <th>LAST ATTEMPT</th>
+                    <th>LAST MESSAGE</th>
                     <th>ACTION</th>
                 </tr>
             </thead>
@@ -226,6 +230,7 @@
                     <td class="ip-cell">{{ entry.source_ip }}</td>
                     <td>{{ entry.count }}</td>
                     <td>{{ entry.last_attempt }}</td>
+                    <td class="log-message" title="{{ entry.last_message }}">{{ entry.last_message }}</td>
                     <td>
                         <button class="btn btn-primary btn-small" onclick='selectIp({{ entry.source_ip|tojson }})'>ALLOW</button>
                     </td>
@@ -308,6 +313,21 @@ async function removeWhitelist(ip) {
         }
     } catch (err) {
         alert('Error removing from whitelist: ' + err.message);
+    }
+}
+
+async function clearBlocked() {
+    if (!confirm('Clear the blocked attempts list?')) return;
+    try {
+        const response = await fetch('/api/whitelist/blocked', { method: 'DELETE' });
+        const data = await response.json();
+        if (data.success) {
+            window.location.reload();
+        } else {
+            alert('Error: ' + data.error);
+        }
+    } catch (err) {
+        alert('Error clearing list: ' + err.message);
     }
 }
 

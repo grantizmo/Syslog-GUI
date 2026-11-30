@@ -27,12 +27,47 @@ import pandas as pd
 from ssl_manager import setup_ssl, get_cert_info, generate_self_signed_cert, CERT_FILE, KEY_FILE
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
-app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', secrets.token_hex(32))
 
 # Config
 ADMIN_USERNAME = os.environ.get('ADMIN_USERNAME', 'admin')
 ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', 'changeme')
 DB_PATH = os.environ.get('SQLITE_DB', '/app/data/syslog.db')
+
+# Placeholder secrets that ship in docker-compose.yml / docs. A publicly known
+# key lets anyone forge a logged-in session cookie, so treat these as unset.
+_PLACEHOLDER_SECRETS = {'', 'change-me-in-production', 'changeme', 'secret'}
+
+def load_secret_key():
+    """Use SECRET_KEY if set to a real value; otherwise generate one and keep it
+    in the data volume so sessions survive restarts."""
+    env_key = os.environ.get('SECRET_KEY', '').strip()
+    if env_key not in _PLACEHOLDER_SECRETS:
+        return env_key
+    key_file = os.path.join(os.path.dirname(DB_PATH), 'secret_key')
+    try:
+        with open(key_file) as f:
+            stored = f.read().strip()
+        if stored:
+            return stored
+    except OSError:
+        pass
+    new_key = secrets.token_hex(32)
+    try:
+        os.makedirs(os.path.dirname(key_file), exist_ok=True)
+        with open(key_file, 'w') as f:
+            f.write(new_key)
+        os.chmod(key_file, 0o600)
+    except OSError as e:
+        print(f"WARNING: could not persist secret key ({e}); sessions will reset on restart")
+    return new_key
+
+app.config['SECRET_KEY'] = load_secret_key()
+# Don't send the session cookie on cross-site POSTs (CSRF protection for form endpoints)
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+
+if ADMIN_PASSWORD == 'changeme':
+    print("WARNING: ADMIN_PASSWORD is the default 'changeme' - set ADMIN_PASSWORD in docker-compose.yml")
 
 # Setup Flask-Login
 login_manager = LoginManager()
@@ -115,6 +150,21 @@ def init_db():
         )
     ''')
     
+    # Sources dropped by the whitelist (written by syslog_server.py)
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS blocked_sources (
+            source_ip TEXT PRIMARY KEY,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            first_seen DATETIME,
+            last_seen DATETIME,
+            last_message TEXT
+        )
+    ''')
+
+    # Indexes for dashboard time ranges, retention purges and per-source queries
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs (timestamp)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_logs_source_ip ON logs (source_ip)')
+
     # Whitelist config - enabled/disabled globally
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS config (
@@ -493,7 +543,10 @@ def login():
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         
-        if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
+        # Constant-time comparison so response timing doesn't leak the credentials
+        user_ok = secrets.compare_digest(username.encode(), ADMIN_USERNAME.encode())
+        pass_ok = secrets.compare_digest(password.encode(), ADMIN_PASSWORD.encode())
+        if user_ok and pass_ok:
             user = User('1', username)
             login_user(user)
             return redirect(url_for('dashboard'))
@@ -534,9 +587,13 @@ def logs():
     search = request.args.get('search', None)
     live = request.args.get('live', False)
     
-    logs_data = get_logs(limit=per_page, offset=(page-1)*per_page, 
+    page = max(page, 1)  # page=0 or negative gave a negative OFFSET
+    # Fetch one extra row to know whether a NEXT page exists
+    logs_data = get_logs(limit=per_page + 1, offset=(page-1)*per_page,
                          severity=severity, hostname=hostname, search=search)
-    
+    has_next = len(logs_data) > per_page
+    logs_data = logs_data[:per_page]
+
     # Add aliases to logs (header alias first, then IP alias)
     apply_aliases(logs_data)
 
@@ -546,7 +603,7 @@ def logs():
     
     return render_template('logs.html', logs=logs_data, page=page,
                          severity=severity, hostname=hostname, search=search,
-                         severities=SEVERITIES)
+                         severities=SEVERITIES, has_next=has_next)
 
 @app.route('/api/live-logs')
 @login_required
@@ -574,8 +631,11 @@ def api_live_logs():
         query += " AND (message LIKE ? OR program LIKE ? OR source_ip LIKE ?)"
         params.extend([f'%{search}%', f'%{search}%', f'%{search}%'])
     
-    query += " ORDER BY timestamp DESC LIMIT 50"
-    
+    # Take the OLDEST unseen rows first so a burst larger than one batch is
+    # caught up over the next polls instead of being skipped (the client
+    # advances last_id to the max id it received). Returned newest-first.
+    query = f"SELECT * FROM ({query} ORDER BY id ASC LIMIT 200) ORDER BY id DESC"
+
     cursor.execute(query, params)
     logs = [dict(row) for row in cursor.fetchall()]
     
@@ -636,7 +696,7 @@ def api_header_aliases():
     cursor = conn.cursor()
 
     if request.method == 'POST':
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         source_ip = (data.get('source_ip') or '').strip()
         header_host = (data.get('header_host') or '').strip()
         alias = (data.get('alias') or '').strip()
@@ -656,7 +716,7 @@ def api_header_aliases():
         return jsonify({"success": True, "message": f"Alias set for {header_host} @ {source_ip}"})
 
     elif request.method == 'DELETE':
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         source_ip = (data.get('source_ip') or '').strip()
         header_host = (data.get('header_host') or '').strip()
 
@@ -681,11 +741,12 @@ def api_aliases():
     cursor = conn.cursor()
     
     if request.method == 'POST':
-        data = request.get_json()
-        source_ip = data.get('source_ip', '').strip()
-        alias = data.get('alias', '').strip()
-        
+        data = request.get_json(silent=True) or {}
+        source_ip = (data.get('source_ip') or '').strip()
+        alias = (data.get('alias') or '').strip()
+
         if not source_ip or not alias:
+            conn.close()
             return jsonify({"success": False, "error": "IP and alias required"}), 400
         
         cursor.execute('''
@@ -697,9 +758,9 @@ def api_aliases():
         return jsonify({"success": True, "message": f"Alias set for {source_ip}"})
     
     elif request.method == 'DELETE':
-        data = request.get_json()
-        source_ip = data.get('source_ip', '').strip()
-        
+        data = request.get_json(silent=True) or {}
+        source_ip = (data.get('source_ip') or '').strip()
+
         cursor.execute('DELETE FROM host_aliases WHERE source_ip = ?', (source_ip,))
         conn.commit()
         invalidate_aliases_cache()
@@ -725,7 +786,7 @@ def maintenance():
 @login_required
 def api_logs_clear():
     """Clear logs: all, older than N days, and/or from one source IP"""
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     mode = data.get('mode')
     source_ip = (data.get('source_ip') or '').strip() or None
 
@@ -764,7 +825,7 @@ def api_logs_clear():
 def api_retention():
     """Get or set automatic log retention (days, 0 = keep forever)"""
     if request.method == 'POST':
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         try:
             days = int(data.get('days'))
         except (TypeError, ValueError):
@@ -794,12 +855,17 @@ def ssl_page():
 @app.route('/api/ssl/regenerate', methods=['POST'])
 @login_required
 def api_ssl_regenerate():
-    """Regenerate self-signed certificate"""
-    from ssl_manager import generate_self_signed_cert
+    """Regenerate self-signed certificate (form post from the SSL page)"""
+    from ssl_manager import generate_self_signed_cert, custom_cert_in_use
     cert_path, key_path = generate_self_signed_cert()
-    if cert_path and key_path:
-        return jsonify({"success": True, "message": "Certificate regenerated. Restart required."})
-    return jsonify({"success": False, "error": "Failed to generate certificate"}), 500
+    if not (cert_path and key_path):
+        flash('Failed to generate certificate', 'error')
+    elif custom_cert_in_use():
+        flash('Self-signed certificate regenerated, but a custom certificate is installed and takes '
+              'priority. Remove the custom certificate to use the self-signed one.', 'error')
+    else:
+        flash('Certificate regenerated. Restart the container to apply it.', 'success')
+    return redirect(url_for('ssl_page'))
 
 @app.route('/api/ssl/upload', methods=['POST'])
 @login_required
@@ -820,21 +886,27 @@ def api_ssl_upload():
     if 'BEGIN' not in key_content or 'PRIVATE KEY' not in key_content:
         flash('Invalid private key format', 'error')
         return redirect(url_for('ssl_page'))
-    
+
+    # Reject pairs that would stop HTTPS from starting after the restart
+    from ssl_manager import validate_cert_pair, CERT_DIR, CUSTOM_CERT_FILE, CUSTOM_KEY_FILE
+    error = validate_cert_pair(cert_content + '\n', key_content + '\n')
+    if error:
+        flash(f'Certificate not saved: {error}', 'error')
+        return redirect(url_for('ssl_page'))
+
     # Write to files
-    import os
-    os.makedirs('/app/certs', exist_ok=True)
-    cert_path = '/app/certs/custom.crt'
-    key_path = '/app/certs/custom.key'
-    
+    os.makedirs(CERT_DIR, exist_ok=True)
+    cert_path = CUSTOM_CERT_FILE
+    key_path = CUSTOM_KEY_FILE
+
     try:
         with open(cert_path, 'w') as f:
-            f.write(cert_content)
+            f.write(cert_content + '\n')
         with open(key_path, 'w') as f:
-            f.write(key_content)
+            f.write(key_content + '\n')
         os.chmod(key_path, 0o600)
-        
-        flash('Certificate uploaded successfully. Restart required.', 'success')
+
+        flash('Certificate uploaded and verified. Restart the container to apply it.', 'success')
     except Exception as e:
         flash(f'Error saving certificate: {str(e)}', 'error')
     
@@ -883,19 +955,17 @@ def whitelist():
     cursor.execute('SELECT DISTINCT source_ip FROM logs WHERE source_ip IS NOT NULL ORDER BY source_ip')
     detected_ips = [row['source_ip'] for row in cursor.fetchall()]
     
-    # Get blocked attempts (IP not in whitelist)
-    if whitelist_enabled:
-        cursor.execute('''
-            SELECT source_ip, COUNT(*) as count, MAX(timestamp) as last_attempt
-            FROM logs
-            WHERE source_ip NOT IN (SELECT source_ip FROM whitelist WHERE enabled = 1)
-            GROUP BY source_ip
-            ORDER BY last_attempt DESC
-            LIMIT 20
-        ''')
-        blocked_attempts = [dict(row) for row in cursor.fetchall()]
-    else:
-        blocked_attempts = []
+    # Sources whose messages were actually dropped by the whitelist
+    # (recorded by the syslog receiver; previously this listed stored logs,
+    # which were never blocked at all). Skip IPs that have since been allowed.
+    cursor.execute('''
+        SELECT source_ip, attempts AS count, last_seen AS last_attempt, last_message
+        FROM blocked_sources
+        WHERE source_ip NOT IN (SELECT source_ip FROM whitelist WHERE enabled = 1)
+        ORDER BY last_seen DESC
+        LIMIT 50
+    ''')
+    blocked_attempts = [dict(row) for row in cursor.fetchall()]
     
     conn.close()
     
@@ -913,16 +983,19 @@ def api_whitelist():
     cursor = conn.cursor()
     
     if request.method == 'POST':
-        data = request.get_json()
-        source_ip = data.get('source_ip', '').strip()
-        description = data.get('description', '').strip()
-        
+        data = request.get_json(silent=True) or {}
+        source_ip = (data.get('source_ip') or '').strip()
+        description = (data.get('description') or '').strip()
+
         if not source_ip:
+            conn.close()
             return jsonify({"success": False, "error": "IP required"}), 400
-        
+
         try:
+            # Upsert keeps the original created_at when an entry is updated
             cursor.execute('''
-                INSERT OR REPLACE INTO whitelist (source_ip, description, enabled) VALUES (?, ?, 1)
+                INSERT INTO whitelist (source_ip, description, enabled) VALUES (?, ?, 1)
+                ON CONFLICT(source_ip) DO UPDATE SET description = excluded.description, enabled = 1
             ''', (source_ip, description))
             conn.commit()
             invalidate_whitelist_cache()
@@ -933,47 +1006,63 @@ def api_whitelist():
             return jsonify({"success": False, "error": str(e)}), 500
     
     elif request.method == 'DELETE':
-        data = request.get_json()
-        source_ip = data.get('source_ip', '').strip()
-        
+        data = request.get_json(silent=True) or {}
+        source_ip = (data.get('source_ip') or '').strip()
+
         cursor.execute('DELETE FROM whitelist WHERE source_ip = ?', (source_ip,))
         conn.commit()
         invalidate_whitelist_cache()
         conn.close()
         return jsonify({"success": True, "message": f"Removed {source_ip}"})
-    
+
     elif request.method == 'PATCH':
         # Toggle whitelist status
-        data = request.get_json()
-        enabled = data.get('enabled', False)
-        
-        cursor.execute('UPDATE config SET value = ? WHERE key = ?', 
-                      ('true' if enabled else 'false', 'whitelist_enabled'))
+        data = request.get_json(silent=True) or {}
+        enabled = data.get('enabled') is True
+
+        cursor.execute('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)',
+                      ('whitelist_enabled', 'true' if enabled else 'false'))
         conn.commit()
         invalidate_whitelist_cache()
         conn.close()
         return jsonify({"success": True, "enabled": enabled})
-    
+
     else:  # GET
         cursor.execute('SELECT source_ip, description, enabled FROM whitelist ORDER BY source_ip')
         whitelist = {row[0]: {"description": row[1], "enabled": row[2]} for row in cursor.fetchall()}
-        conn.close()
-        
+
+        # (previously queried after conn.close(), so every GET crashed)
         cursor.execute('SELECT value FROM config WHERE key = ?', ('whitelist_enabled',))
         row = cursor.fetchone()
         enabled = (row[0] if row else 'false').lower() == 'true'
-        
+        conn.close()
+
         return jsonify({"enabled": enabled, "whitelist": whitelist})
+
+@app.route('/api/whitelist/blocked', methods=['DELETE'])
+@login_required
+def api_whitelist_blocked_clear():
+    """Clear the list of blocked sources"""
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute('DELETE FROM blocked_sources')
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "message": "Blocked list cleared"})
 
 @app.route('/api/ingest', methods=['POST'])
 def ingest_log():
     """API endpoint to ingest syslog messages"""
     try:
-        data = request.get_json()
-        if not data:
+        data = request.get_json(silent=True)
+        if not data or not isinstance(data, dict):
             return jsonify({"success": False, "error": "No data provided"}), 400
 
-        conn = sqlite3.connect(DB_PATH)
+        # The whitelist applies to the machine actually connecting, not to a
+        # source_ip it claims in the body (which anyone could forge)
+        if not is_ip_whitelisted(request.remote_addr):
+            return jsonify({"success": False, "error": "Source not whitelisted"}), 403
+
+        conn = sqlite3.connect(DB_PATH, timeout=30)
         cursor = conn.cursor()
         cursor.execute('''
             INSERT INTO logs (timestamp, hostname, facility, severity, message, source_ip, program)

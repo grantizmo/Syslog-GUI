@@ -50,13 +50,60 @@ def generate_self_signed_cert():
     print(f"Certificate generated successfully")
     return CERT_FILE, KEY_FILE
 
+CUSTOM_CERT_FILE = os.path.join(CERT_DIR, 'custom.crt')
+CUSTOM_KEY_FILE = os.path.join(CERT_DIR, 'custom.key')
+
+def get_active_cert_paths():
+    """The cert/key the server uses, in the same priority order as setup_ssl(),
+    without generating or writing anything."""
+    env_cert = os.environ.get('SSL_CERT', '').strip()
+    env_key = os.environ.get('SSL_KEY', '').strip()
+    if env_cert and env_key and 'BEGIN CERTIFICATE' not in env_cert \
+            and os.path.exists(env_cert) and os.path.exists(env_key):
+        return env_cert, env_key
+    if os.path.exists(CUSTOM_CERT_FILE) and os.path.exists(CUSTOM_KEY_FILE):
+        return CUSTOM_CERT_FILE, CUSTOM_KEY_FILE
+    return CERT_FILE, KEY_FILE
+
+def custom_cert_in_use():
+    """True if an uploaded/mounted custom cert overrides the self-signed one"""
+    return get_active_cert_paths()[0] != CERT_FILE
+
+def validate_cert_pair(cert_pem, key_pem):
+    """Check that a PEM certificate and private key parse and belong together.
+    Returns None if valid, otherwise an error message. Prevents saving a pair
+    that would stop HTTPS from starting on the next restart."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        cert_path = os.path.join(tmp, 'cert.pem')
+        key_path = os.path.join(tmp, 'key.pem')
+        with open(cert_path, 'w') as f:
+            f.write(cert_pem)
+        with open(key_path, 'w') as f:
+            f.write(key_pem)
+        os.chmod(key_path, 0o600)
+
+        cert_pub = subprocess.run(['openssl', 'x509', '-in', cert_path, '-noout', '-pubkey'],
+                                  capture_output=True, text=True)
+        if cert_pub.returncode != 0:
+            return 'Certificate could not be read - is it a valid PEM certificate?'
+        key_pub = subprocess.run(['openssl', 'pkey', '-in', key_path, '-pubout'],
+                                 capture_output=True, text=True)
+        if key_pub.returncode != 0:
+            return 'Private key could not be read - is it a valid, unencrypted PEM key?'
+        if cert_pub.stdout.strip() != key_pub.stdout.strip():
+            return 'Private key does not match the certificate'
+    return None
+
 def get_cert_info():
-    """Get certificate information"""
+    """Get information about the certificate the server is actually using"""
+    active_cert, active_key = get_active_cert_paths()
     info = {
         'exists': False,
         'container_name': get_container_name(),
-        'cert_path': CERT_FILE,
-        'key_path': KEY_FILE,
+        'cert_path': active_cert,
+        'key_path': active_key,
+        'custom_in_use': active_cert != CERT_FILE,
         'subject': None,
         'issuer': None,
         'not_before': None,
@@ -67,14 +114,14 @@ def get_cert_info():
         'is_self_signed': False
     }
     
-    if not os.path.exists(CERT_FILE):
+    if not os.path.exists(active_cert):
         return info
-    
+
     info['exists'] = True
-    
+
     # Get certificate details
     result = subprocess.run([
-        'openssl', 'x509', '-in', CERT_FILE, '-noout', '-text'
+        'openssl', 'x509', '-in', active_cert, '-noout', '-text'
     ], capture_output=True, text=True)
     
     if result.returncode == 0:
@@ -102,7 +149,7 @@ def get_cert_info():
     
     # Get fingerprint
     result = subprocess.run([
-        'openssl', 'x509', '-in', CERT_FILE, '-noout', '-fingerprint', '-sha256'
+        'openssl', 'x509', '-in', active_cert, '-noout', '-fingerprint', '-sha256'
     ], capture_output=True, text=True)
     
     if result.returncode == 0:
@@ -133,15 +180,23 @@ def setup_ssl():
             return env_cert, env_key
     
     # Check for custom cert in certs directory
-    custom_cert = os.path.join(CERT_DIR, 'custom.crt')
-    custom_key = os.path.join(CERT_DIR, 'custom.key')
-    
+    custom_cert = CUSTOM_CERT_FILE
+    custom_key = CUSTOM_KEY_FILE
+
     if os.path.exists(custom_cert) and os.path.exists(custom_key):
         print("Using custom SSL certificates from /app/certs")
         return custom_cert, custom_key
     
     # Generate self-signed cert if doesn't exist
     if not os.path.exists(CERT_FILE) or not os.path.exists(KEY_FILE):
+        return generate_self_signed_cert()
+
+    # The self-signed cert is valid for 365 days and was never renewed;
+    # regenerate it on startup once it has expired
+    expired = subprocess.run(['openssl', 'x509', '-in', CERT_FILE, '-noout', '-checkend', '0'],
+                             capture_output=True, text=True)
+    if expired.returncode != 0:
+        print("Self-signed certificate expired or unreadable - regenerating")
         return generate_self_signed_cert()
     
     return CERT_FILE, KEY_FILE

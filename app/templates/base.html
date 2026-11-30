@@ -408,6 +408,18 @@
     {% endif %}
     
     <div class="container">
+        {% if current_user.is_authenticated %}
+        {# Flash messages (e.g. SSL upload results) were previously never shown on app pages #}
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+            <div class="flash-messages">
+                {% for category, message in messages %}
+                <div class="flash-message {{ category }}">{{ message }}</div>
+                {% endfor %}
+            </div>
+            {% endif %}
+        {% endwith %}
+        {% endif %}
         {% block content %}{% endblock %}
     </div>
     

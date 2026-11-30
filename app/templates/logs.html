@@ -33,9 +33,11 @@
         </select>
         
         <input type="text" name="search" placeholder="SEARCH LOGS..." value="{{ search or '' }}">
-        
+        {% if hostname %}<input type="hidden" name="hostname" value="{{ hostname }}">{% endif %}
+
         <button type="submit" class="btn btn-primary">APPLY FILTER</button>
         <a href="{{ url_for('logs') }}" class="btn">CLEAR</a>
+        <a href="{{ url_for('logs', live=1, severity=severity, hostname=hostname, search=search) }}" class="btn">LIVE WITH THESE FILTERS</a>
     </form>
 </div>
 
@@ -102,11 +104,14 @@
     </div>
     
     <div class="pagination">
+        {# url_for encodes the filters (a search containing & or # used to break the links) and keeps hostname #}
         {% if page > 1 %}
-        <a href="{{ url_for('logs') }}?page={{ page-1 }}{% if severity %}&severity={{ severity }}{% endif %}{% if search %}&search={{ search }}{% endif %}">&larr; PREVIOUS</a>
+        <a href="{{ url_for('logs', page=page-1, severity=severity, hostname=hostname, search=search) }}">&larr; PREVIOUS</a>
         {% endif %}
         <span style="padding: 8px 12px; border: 1px solid var(--border-color);">PAGE {{ page }}</span>
-        <a href="{{ url_for('logs') }}?page={{ page+1 }}{% if severity %}&severity={{ severity }}{% endif %}{% if search %}&search={{ search }}{% endif %}">NEXT &rarr;</a>
+        {% if has_next %}
+        <a href="{{ url_for('logs', page=page+1, severity=severity, hostname=hostname, search=search) }}">NEXT &rarr;</a>
+        {% endif %}
     </div>
 </div>
 {% endblock %}

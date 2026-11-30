@@ -21,6 +21,10 @@
         <div class="stat-value">{{ stats.info }}</div>
         <div class="stat-label">INFO (INFO + NOTICE)</div>
     </div>
+    <div class="stat-card hosts">
+        <div class="stat-value">{{ stats.hosts }}</div>
+        <div class="stat-label">ACTIVE HOSTS (24H)</div>
+    </div>
 </div>
 
 <!-- Charts -->
@@ -31,6 +35,12 @@
     </div>
     {% endif %}
     
+    {% if charts.hosts %}
+    <div class="chart-container">
+        {{ charts.hosts | safe }}
+    </div>
+    {% endif %}
+
     {% if charts.timeline %}
     <div class="chart-container" style="grid-column: 1 / -1;">
         {{ charts.timeline | safe }}
