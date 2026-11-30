@@ -96,7 +96,7 @@
                     <td><span class="badge badge-{{ log.severity.lower() }}">{{ log.severity }}</span></td>
                     <td>
                         {% if log.alias != log.source_ip %}
-                            <span title="{{ log.source_ip }}">{{ log.alias }}</span>
+                            <span title="{{ log.source_ip }} / {{ log.hostname }}">{{ log.alias }}</span>
                         {% else %}
                             {{ log.source_ip or log.hostname }}
                         {% endif %}
@@ -137,15 +137,20 @@ function formatTime(timestamp) {
     return date.toLocaleTimeString('en-GB', { hour12: false });
 }
 
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    ));
+}
+
 function createLogRow(log) {
     const tr = document.createElement('tr');
     tr.dataset.id = log.id;
     tr.className = 'log-new';
     
-    const alias = log.alias || log.source_ip || log.hostname;
-    const displayAlias = log.alias !== log.source_ip ? 
-        `<span title="${log.source_ip}">${log.alias}</span>` : 
-        (log.source_ip || log.hostname);
+    const displayAlias = log.alias !== log.source_ip ?
+        `<span title="${escapeHtml(log.source_ip)} / ${escapeHtml(log.hostname)}">${escapeHtml(log.alias)}</span>` :
+        escapeHtml(log.source_ip || log.hostname);
     
     tr.innerHTML = `
         <td>${formatTime(log.timestamp)}</td>

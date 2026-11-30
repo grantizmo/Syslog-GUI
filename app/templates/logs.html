@@ -84,7 +84,7 @@
                     </td>
                     <td class="ip-cell">
                         {% if log.alias and log.alias != log.source_ip %}
-                            <span class="alias-cell" title="{{ log.source_ip }}">{{ log.alias }}</span>
+                            <span class="alias-cell" title="{{ log.source_ip }} / {{ log.hostname }}">{{ log.alias }}</span>
                         {% else %}
                             {{ log.source_ip or log.hostname or 'unknown' }}
                         {% endif %}

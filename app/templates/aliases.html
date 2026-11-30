@@ -112,6 +112,95 @@
         </div>
     </div>
 </div>
+
+<div class="panel">
+    <h2>HEADER ALIASES // SHARED IP</h2>
+    <p style="color: #808080; font-size: 0.85em; margin-bottom: 15px;">
+        When multiple devices send through one IP (NAT, relay, collector), identify each one by the
+        hostname in its syslog message header. A header alias takes priority over the IP alias.
+    </p>
+
+    <div class="add-section">
+        <div class="section-title"><span style="color: #8fbc8f;">+</span> ASSIGN HEADER ALIAS</div>
+
+        <form id="header-alias-form" class="alias-form" style="grid-template-columns: 1fr 1fr 1fr auto;">
+            <div class="form-group">
+                <label>SOURCE IP</label>
+                <input type="text" id="header-ip" placeholder="e.g., 192.168.1.10" required pattern="^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$">
+            </div>
+
+            <div class="form-group">
+                <label>HEADER HOSTNAME</label>
+                <input type="text" id="header-host" placeholder="e.g., switch-bay-2" required>
+            </div>
+
+            <div class="form-group">
+                <label>ALIAS NAME</label>
+                <input type="text" id="header-alias" placeholder="e.g., TACTICAL-02" required>
+            </div>
+
+            <button type="submit" class="btn btn-primary">ASSIGN</button>
+        </form>
+    </div>
+
+    {% if detected_pairs %}
+    <div class="panel" style="background: #1a1a1a;">
+        <div class="section-title"><span style="color: #bdb76b;">◉</span> DETECTED IP / HEADER HOSTNAMES FROM LOGS</div>
+        <p style="color: #808080; font-size: 0.85em; margin-bottom: 10px;">
+            Click a pair to auto-fill the form above. <span style="color: #bdb76b;">SHARED</span> marks an IP reporting more than one hostname.
+        </p>
+
+        <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+            {% for pair in detected_pairs %}
+            <button type="button" class="btn header-pair" data-ip="{{ pair.source_ip }}" data-host="{{ pair.hostname }}"
+                    title="{{ pair.count }} events, last {{ pair.last_seen }}">
+                <span class="ip-cell">{{ pair.source_ip }}</span> / {{ pair.hostname }}
+                {% if pair.shared %}<span style="color: #bdb76b;">[SHARED]</span>{% endif %}
+                {% if pair.alias %}
+                <span style="color: #8fbc8f;">→ {{ pair.alias }}</span>
+                {% else %}
+                <span style="color: #808080;">(unassigned)</span>
+                {% endif %}
+            </button>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="panel">
+        <div class="section-title"><span style="color: #87ceeb;">⚡</span> CURRENT HEADER ALIASES</div>
+
+        <div class="table-container">
+            <table class="alias-table">
+                <thead>
+                    <tr>
+                        <th>SOURCE IP</th>
+                        <th>HEADER HOSTNAME</th>
+                        <th>ALIAS</th>
+                        <th>ACTIONS</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for h in header_aliases %}
+                    <tr>
+                        <td class="ip-cell">{{ h.source_ip }}</td>
+                        <td>{{ h.header_host }}</td>
+                        <td class="alias-cell">{{ h.alias }}</td>
+                        <td>
+                            <button type="button" class="btn btn-danger btn-small header-delete"
+                                    data-ip="{{ h.source_ip }}" data-host="{{ h.header_host }}">REMOVE</button>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="4" style="text-align: center; color: var(--text-muted);">NO HEADER ALIASES CONFIGURED</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block extra_js %}
@@ -178,6 +267,57 @@ document.getElementById('alias-form').addEventListener('submit', function(e) {
     }
     
     saveAlias(ip, alias);
+});
+
+// ---- Header aliases (shared IP) ----
+async function headerAliasRequest(method, payload) {
+    try {
+        const response = await fetch('/api/header-aliases', {
+            method: method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await response.json();
+        if (data.success) {
+            window.location.reload();
+        } else {
+            alert('Error: ' + data.error);
+        }
+    } catch (err) {
+        alert('Error updating header alias: ' + err.message);
+    }
+}
+
+document.querySelectorAll('.header-pair').forEach(btn => {
+    btn.addEventListener('click', () => {
+        document.getElementById('header-ip').value = btn.dataset.ip;
+        document.getElementById('header-host').value = btn.dataset.host;
+        document.getElementById('header-alias').focus();
+    });
+});
+
+document.querySelectorAll('.header-delete').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const ip = btn.dataset.ip;
+        const host = btn.dataset.host;
+        if (!confirm(`Delete header alias for ${host} @ ${ip}?`)) return;
+        headerAliasRequest('DELETE', { source_ip: ip, header_host: host });
+    });
+});
+
+document.getElementById('header-alias-form').addEventListener('submit', function(e) {
+    e.preventDefault();
+
+    const ip = document.getElementById('header-ip').value.trim();
+    const host = document.getElementById('header-host').value.trim();
+    const alias = document.getElementById('header-alias').value.trim();
+
+    if (!ip || !host || !alias) {
+        alert('IP, header hostname and alias are required');
+        return;
+    }
+
+    headerAliasRequest('POST', { source_ip: ip, header_host: host, alias: alias });
 });
 </script>
 {% endblock %}

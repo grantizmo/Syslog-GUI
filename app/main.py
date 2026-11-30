@@ -90,7 +90,20 @@ def init_db():
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
     ''')
-    
+
+    # Header-based host aliases: identify devices that share one source IP
+    # (NAT, relays, collectors) by the hostname in the syslog message header
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS host_header_aliases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_ip TEXT NOT NULL,
+            header_host TEXT NOT NULL,
+            alias TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(source_ip, header_host)
+        )
+    ''')
+
     # Whitelist table for allowed syslog sources
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS whitelist (
@@ -112,9 +125,108 @@ def init_db():
     
     # Default: whitelist disabled (allow all)
     cursor.execute('INSERT OR IGNORE INTO config (key, value) VALUES (?, ?)', ('whitelist_enabled', 'false'))
-    
+
+    # Default: log retention disabled (0 = keep logs forever)
+    cursor.execute('INSERT OR IGNORE INTO config (key, value) VALUES (?, ?)', ('retention_days', '0'))
+
     conn.commit()
     conn.close()
+
+# ---- Log retention / clearing ----
+RETENTION_CHECK_INTERVAL = 3600  # seconds between automatic purge runs
+_PURGE_BATCH = 5000              # delete in batches so syslog inserts aren't blocked for long
+
+def get_retention_days():
+    """Configured retention in days (0 = keep forever)"""
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute('SELECT value FROM config WHERE key = ?', ('retention_days',)).fetchone()
+    conn.close()
+    try:
+        return max(0, int(row[0])) if row else 0
+    except (TypeError, ValueError):
+        return 0
+
+def delete_logs(older_than_days=None, source_ip=None):
+    """Delete logs matching the filters. No filters = delete everything.
+    Returns number of rows deleted."""
+    where = []
+    params = []
+    if older_than_days is not None:
+        cutoff = (datetime.now() - timedelta(days=older_than_days)).strftime('%Y-%m-%d %H:%M:%S')
+        where.append('timestamp < ?')
+        params.append(cutoff)
+    if source_ip:
+        where.append('source_ip = ?')
+        params.append(source_ip)
+    where_sql = (' WHERE ' + ' AND '.join(where)) if where else ''
+
+    total = 0
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        while True:
+            cur = conn.execute(
+                f'DELETE FROM logs WHERE id IN (SELECT id FROM logs{where_sql} LIMIT {_PURGE_BATCH})', params)
+            conn.commit()
+            total += cur.rowcount
+            if cur.rowcount < _PURGE_BATCH:
+                break
+    finally:
+        conn.close()
+    return total
+
+def compact_database():
+    """Reclaim disk space after large deletes"""
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        conn.execute('VACUUM')
+    finally:
+        conn.close()
+
+def apply_retention():
+    """Purge logs older than the configured retention period"""
+    days = get_retention_days()
+    if days <= 0:
+        return 0
+    deleted = delete_logs(older_than_days=days)
+    if deleted:
+        print(f"Retention: purged {deleted} logs older than {days} days")
+    return deleted
+
+def start_retention_worker():
+    """Background thread that applies the retention policy periodically"""
+    import threading
+    import time
+
+    def worker():
+        while True:
+            try:
+                apply_retention()
+            except Exception as e:
+                print(f"Retention error: {e}")
+            time.sleep(RETENTION_CHECK_INTERVAL)
+
+    threading.Thread(target=worker, daemon=True, name='retention').start()
+
+def get_log_storage_stats():
+    """Log count, oldest/newest entry and database size"""
+    conn = sqlite3.connect(DB_PATH)
+    count, oldest, newest = conn.execute('SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM logs').fetchone()
+    by_ip = conn.execute('''
+        SELECT source_ip, COUNT(*) FROM logs WHERE source_ip IS NOT NULL
+        GROUP BY source_ip ORDER BY COUNT(*) DESC
+    ''').fetchall()
+    conn.close()
+    try:
+        size_bytes = os.path.getsize(DB_PATH)
+    except OSError:
+        size_bytes = 0
+    return {
+        'count': count,
+        'oldest': oldest,
+        'newest': newest,
+        'size_mb': round(size_bytes / (1024 * 1024), 2),
+        'by_ip': by_ip,
+    }
 
 # Cache for whitelist settings
 _whitelist_cache = {'enabled': False, 'ips': set(), 'last_check': 0}
@@ -176,8 +288,41 @@ def get_alias_for_ip(ip):
 
 def invalidate_aliases_cache():
     """Invalidate the aliases cache"""
-    global _host_aliases_cache
+    global _host_aliases_cache, _header_aliases_cache
     _host_aliases_cache = {}
+    _header_aliases_cache = None
+
+# Cache for header-based aliases: {(source_ip, header_host_lower): alias}
+_header_aliases_cache = None
+
+def get_header_aliases():
+    """Get all header-based aliases keyed by (source_ip, lowercase header hostname)"""
+    global _header_aliases_cache
+    if _header_aliases_cache is None:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute('SELECT source_ip, header_host, alias FROM host_header_aliases')
+        _header_aliases_cache = {(row[0], row[1].lower()): row[2] for row in cursor.fetchall()}
+        conn.close()
+    return _header_aliases_cache
+
+def resolve_alias(source_ip, hostname):
+    """Resolve the display alias for a log entry.
+
+    Order: header alias (source IP + message header hostname), then the
+    plain IP alias, then the IP itself.
+    """
+    if hostname:
+        header_alias = get_header_aliases().get((source_ip, hostname.lower()))
+        if header_alias:
+            return header_alias
+    return get_host_aliases().get(source_ip, source_ip)
+
+def apply_aliases(logs):
+    """Attach the resolved alias to each log dict"""
+    for log in logs:
+        log['alias'] = resolve_alias(log.get('source_ip'), log.get('hostname'))
+    return logs
 
 def get_logs(limit=100, offset=0, severity=None, hostname=None, search=None):
     """Fetch logs from database"""
@@ -383,11 +528,9 @@ def logs():
     logs_data = get_logs(limit=per_page, offset=(page-1)*per_page, 
                          severity=severity, hostname=hostname, search=search)
     
-    # Add aliases to logs
-    aliases = get_host_aliases()
-    for log in logs_data:
-        log['alias'] = aliases.get(log.get('source_ip'), log.get('source_ip'))
-    
+    # Add aliases to logs (header alias first, then IP alias)
+    apply_aliases(logs_data)
+
     if live:
         return render_template('live.html', logs=logs_data, severity=severity, 
                              hostname=hostname, search=search)
@@ -426,11 +569,9 @@ def api_live_logs():
     cursor.execute(query, params)
     logs = [dict(row) for row in cursor.fetchall()]
     
-    # Add aliases
-    aliases = get_host_aliases()
-    for log in logs:
-        log['alias'] = aliases.get(log.get('source_ip'), log.get('source_ip'))
-    
+    # Add aliases (header alias first, then IP alias)
+    apply_aliases(logs)
+
     conn.close()
     return jsonify(logs)
 
@@ -449,10 +590,78 @@ def aliases():
     # Get current aliases
     cursor.execute('SELECT source_ip, alias FROM host_aliases ORDER BY alias')
     aliases_data = {row['source_ip']: row['alias'] for row in cursor.fetchall()}
-    
+
+    # Get current header-based aliases
+    cursor.execute('SELECT source_ip, header_host, alias FROM host_header_aliases ORDER BY source_ip, header_host')
+    header_aliases = [dict(row) for row in cursor.fetchall()]
+    header_lookup = {(h['source_ip'], h['header_host'].lower()): h['alias'] for h in header_aliases}
+
+    # Detected source IP + header hostname pairs. IPs that report more than
+    # one header hostname are flagged as shared.
+    cursor.execute('''
+        SELECT source_ip, hostname, COUNT(*) AS count, MAX(timestamp) AS last_seen
+        FROM logs
+        WHERE source_ip IS NOT NULL AND hostname IS NOT NULL AND hostname != 'unknown'
+        GROUP BY source_ip, hostname
+        ORDER BY source_ip, hostname
+    ''')
+    detected_pairs = [dict(row) for row in cursor.fetchall()]
+    hosts_per_ip = defaultdict(int)
+    for pair in detected_pairs:
+        hosts_per_ip[pair['source_ip']] += 1
+    for pair in detected_pairs:
+        pair['shared'] = hosts_per_ip[pair['source_ip']] > 1
+        pair['alias'] = header_lookup.get((pair['source_ip'], pair['hostname'].lower()))
+
     conn.close()
-    
-    return render_template('aliases.html', used_ips=used_ips, aliases=aliases_data)
+
+    return render_template('aliases.html', used_ips=used_ips, aliases=aliases_data,
+                           header_aliases=header_aliases, detected_pairs=detected_pairs)
+
+@app.route('/api/header-aliases', methods=['GET', 'POST', 'DELETE'])
+@login_required
+def api_header_aliases():
+    """API endpoint for managing header-based aliases (source IP + header hostname)"""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+
+    if request.method == 'POST':
+        data = request.get_json() or {}
+        source_ip = (data.get('source_ip') or '').strip()
+        header_host = (data.get('header_host') or '').strip()
+        alias = (data.get('alias') or '').strip()
+
+        if not source_ip or not header_host or not alias:
+            conn.close()
+            return jsonify({"success": False, "error": "IP, header hostname and alias required"}), 400
+
+        # Replace any existing entry for this IP + hostname (case-insensitive)
+        cursor.execute('DELETE FROM host_header_aliases WHERE source_ip = ? AND LOWER(header_host) = LOWER(?)',
+                       (source_ip, header_host))
+        cursor.execute('INSERT INTO host_header_aliases (source_ip, header_host, alias) VALUES (?, ?, ?)',
+                       (source_ip, header_host, alias))
+        conn.commit()
+        invalidate_aliases_cache()
+        conn.close()
+        return jsonify({"success": True, "message": f"Alias set for {header_host} @ {source_ip}"})
+
+    elif request.method == 'DELETE':
+        data = request.get_json() or {}
+        source_ip = (data.get('source_ip') or '').strip()
+        header_host = (data.get('header_host') or '').strip()
+
+        cursor.execute('DELETE FROM host_header_aliases WHERE source_ip = ? AND LOWER(header_host) = LOWER(?)',
+                       (source_ip, header_host))
+        conn.commit()
+        invalidate_aliases_cache()
+        conn.close()
+        return jsonify({"success": True, "message": f"Alias removed for {header_host} @ {source_ip}"})
+
+    else:  # GET
+        cursor.execute('SELECT source_ip, header_host, alias FROM host_header_aliases ORDER BY source_ip, header_host')
+        rows = [{"source_ip": r[0], "header_host": r[1], "alias": r[2]} for r in cursor.fetchall()]
+        conn.close()
+        return jsonify(rows)
 
 @app.route('/api/aliases', methods=['GET', 'POST', 'DELETE'])
 @login_required
@@ -492,6 +701,77 @@ def api_aliases():
         aliases = {row[0]: row[1] for row in cursor.fetchall()}
         conn.close()
         return jsonify(aliases)
+
+@app.route('/maintenance')
+@login_required
+def maintenance():
+    """Log retention and clearing page"""
+    return render_template('maintenance.html',
+                           stats=get_log_storage_stats(),
+                           retention_days=get_retention_days(),
+                           aliases=get_host_aliases())
+
+@app.route('/api/logs/clear', methods=['POST'])
+@login_required
+def api_logs_clear():
+    """Clear logs: all, older than N days, and/or from one source IP"""
+    data = request.get_json() or {}
+    mode = data.get('mode')
+    source_ip = (data.get('source_ip') or '').strip() or None
+
+    if mode == 'all':
+        older_than = None
+    elif mode == 'older_than':
+        try:
+            older_than = int(data.get('days'))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "Days must be a whole number"}), 400
+        if older_than < 1:
+            return jsonify({"success": False, "error": "Days must be 1 or more"}), 400
+    elif mode == 'source':
+        if not source_ip:
+            return jsonify({"success": False, "error": "Source IP required"}), 400
+        older_than = None
+    else:
+        return jsonify({"success": False, "error": "Unknown clear mode"}), 400
+
+    deleted = delete_logs(older_than_days=older_than, source_ip=source_ip if mode == 'source' else None)
+
+    compacted = False
+    if data.get('compact'):
+        try:
+            compact_database()
+            compacted = True
+        except sqlite3.OperationalError as e:
+            return jsonify({"success": True, "deleted": deleted,
+                            "message": f"Deleted {deleted} logs, but compacting failed ({e}). Try again later."})
+
+    return jsonify({"success": True, "deleted": deleted, "compacted": compacted,
+                    "message": f"Deleted {deleted} logs" + (" and compacted database" if compacted else "")})
+
+@app.route('/api/retention', methods=['GET', 'POST'])
+@login_required
+def api_retention():
+    """Get or set automatic log retention (days, 0 = keep forever)"""
+    if request.method == 'POST':
+        data = request.get_json() or {}
+        try:
+            days = int(data.get('days'))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "Days must be a whole number"}), 400
+        if days < 0 or days > 36500:
+            return jsonify({"success": False, "error": "Days must be between 0 and 36500"}), 400
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)', ('retention_days', str(days)))
+        conn.commit()
+        conn.close()
+
+        deleted = apply_retention()  # apply immediately rather than waiting for the next hourly run
+        msg = 'Retention disabled (keep forever)' if days == 0 else f'Retention set to {days} days, purged {deleted} old logs'
+        return jsonify({"success": True, "days": days, "deleted": deleted, "message": msg})
+
+    return jsonify({"days": get_retention_days()})
 
 @app.route('/ssl')
 @login_required
@@ -718,5 +998,11 @@ if __name__ == '__main__':
         print(f"Certificate: {cert_path}")
     else:
         print("Starting HTTP server on port 8443 (no SSL)")
-    
-    app.run(host='0.0.0.0', port=8443, ssl_context=ssl_context, debug=True)
+
+    debug = True
+    # With the debug reloader the app runs in a child process; start the
+    # retention worker only there so it doesn't run twice
+    if not debug or os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
+        start_retention_worker()
+
+    app.run(host='0.0.0.0', port=8443, ssl_context=ssl_context, debug=debug)

@@ -8,7 +8,9 @@ A military-style syslog server with web-based log viewer, real-time monitoring, 
 - **Web Dashboard**: HTTPS on port 8443
 - **Live Log View**: Real-time streaming updates
 - **Host Aliases**: Assign friendly names to IPs
+- **Header Aliases**: Tell apart devices that share one IP (NAT, relays) by the hostname in the syslog message header
 - **IP Whitelist**: Control which sources can send logs
+- **Log Maintenance**: Automatic retention (purge logs older than N days) and manual clearing (all, by age, or by source IP)
 - **SSL Management**: Auto-generate ECDSA certs or use custom certificates
 - **Docker Compose**: Easy deployment
 

@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+
+{% block title %}MAINTENANCE // SYSLOG{% endblock %}
+
+{% block content %}
+<style>
+.section-title {
+    color: #bdb76b;
+    margin-bottom: 15px;
+    font-size: 0.9em;
+    text-transform: uppercase;
+}
+
+.inline-form {
+    display: flex;
+    gap: 10px;
+    align-items: end;
+    flex-wrap: wrap;
+}
+
+.inline-form .form-group {
+    margin-bottom: 0;
+}
+
+.inline-form input, .inline-form select {
+    width: auto;
+    min-width: 160px;
+}
+
+.help {
+    color: #808080;
+    font-size: 0.85em;
+    margin-bottom: 15px;
+}
+
+.compact-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 15px;
+    color: #808080;
+    font-size: 0.85em;
+}
+
+.compact-option input {
+    width: auto;
+}
+</style>
+
+<div class="stats-grid">
+    <div class="stat-card info">
+        <div class="stat-value">{{ stats.count }}</div>
+        <div class="stat-label">STORED LOGS</div>
+    </div>
+    <div class="stat-card hosts">
+        <div class="stat-value">{{ stats.size_mb }}</div>
+        <div class="stat-label">DATABASE SIZE (MB)</div>
+    </div>
+    <div class="stat-card warning">
+        <div class="stat-value" style="font-size: 1.2em;">{{ stats.oldest or '-' }}</div>
+        <div class="stat-label">OLDEST LOG</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value" style="font-size: 1.2em;">{{ stats.newest or '-' }}</div>
+        <div class="stat-label">NEWEST LOG</div>
+    </div>
+</div>
+
+<div class="panel">
+    <h2>AUTOMATIC RETENTION</h2>
+    <p class="help">
+        Logs older than the retention period are purged automatically every hour so the database
+        doesn't grow forever. Set to 0 to keep logs forever.
+    </p>
+    <form id="retention-form" class="inline-form">
+        <div class="form-group">
+            <label>KEEP LOGS FOR (DAYS)</label>
+            <input type="number" id="retention-days" min="0" max="36500" step="1" value="{{ retention_days }}" required>
+        </div>
+        <button type="submit" class="btn btn-primary">SAVE RETENTION</button>
+        <span style="color: {% if retention_days %}#8fbc8f{% else %}#808080{% endif %}; padding-bottom: 8px;">
+            CURRENT: {% if retention_days %}{{ retention_days }} DAYS{% else %}KEEP FOREVER{% endif %}
+        </span>
+    </form>
+</div>
+
+<div class="panel">
+    <h2>CLEAR LOGS</h2>
+    <p class="help">Permanently deletes logs from the database. This cannot be undone.</p>
+
+    <div class="section-title"><span style="color: #bdb76b;">◉</span> OLDER THAN</div>
+    <form id="clear-older-form" class="inline-form" style="margin-bottom: 25px;">
+        <div class="form-group">
+            <label>DAYS</label>
+            <input type="number" id="clear-days" min="1" step="1" value="30" required>
+        </div>
+        <button type="submit" class="btn btn-danger">CLEAR OLDER LOGS</button>
+    </form>
+
+    {% if stats.by_ip %}
+    <div class="section-title"><span style="color: #bdb76b;">◉</span> FROM ONE SOURCE</div>
+    <form id="clear-source-form" class="inline-form" style="margin-bottom: 25px;">
+        <div class="form-group">
+            <label>SOURCE IP</label>
+            <select id="clear-source">
+                {% for ip, count in stats.by_ip %}
+                <option value="{{ ip }}">{{ ip }}{% if aliases.get(ip) %} ({{ aliases[ip] }}){% endif %} — {{ count }} logs</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit" class="btn btn-danger">CLEAR SOURCE LOGS</button>
+    </form>
+    {% endif %}
+
+    <div class="section-title"><span style="color: #cd5c5c;">⚠</span> EVERYTHING</div>
+    <button type="button" id="clear-all-btn" class="btn btn-danger">CLEAR ALL LOGS</button>
+
+    <label class="compact-option">
+        <input type="checkbox" id="compact-db" checked>
+        COMPACT DATABASE AFTER CLEARING (reclaims disk space; may briefly pause log intake on large databases)
+    </label>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+async function postJson(url, payload) {
+    try {
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await response.json();
+        if (data.success) {
+            alert(data.message);
+            window.location.reload();
+        } else {
+            alert('Error: ' + data.error);
+        }
+    } catch (err) {
+        alert('Request failed: ' + err.message);
+    }
+}
+
+function compactChecked() {
+    return document.getElementById('compact-db').checked;
+}
+
+document.getElementById('retention-form').addEventListener('submit', e => {
+    e.preventDefault();
+    const days = parseInt(document.getElementById('retention-days').value, 10);
+    if (days > 0 && !confirm(`Keep logs for ${days} days? Logs older than that will be deleted now and every hour.`)) return;
+    postJson('/api/retention', { days: days });
+});
+
+document.getElementById('clear-older-form').addEventListener('submit', e => {
+    e.preventDefault();
+    const days = parseInt(document.getElementById('clear-days').value, 10);
+    if (!confirm(`Permanently delete all logs older than ${days} days?`)) return;
+    postJson('/api/logs/clear', { mode: 'older_than', days: days, compact: compactChecked() });
+});
+
+const sourceForm = document.getElementById('clear-source-form');
+if (sourceForm) {
+    sourceForm.addEventListener('submit', e => {
+        e.preventDefault();
+        const ip = document.getElementById('clear-source').value;
+        if (!confirm(`Permanently delete all logs from ${ip}?`)) return;
+        postJson('/api/logs/clear', { mode: 'source', source_ip: ip, compact: compactChecked() });
+    });
+}
+
+document.getElementById('clear-all-btn').addEventListener('click', () => {
+    if (!confirm('Permanently delete ALL logs? This cannot be undone.')) return;
+    postJson('/api/logs/clear', { mode: 'all', compact: compactChecked() });
+});
+</script>
+{% endblock %}

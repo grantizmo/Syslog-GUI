@@ -399,6 +399,7 @@
             <a href="{{ url_for('aliases') }}" class="{% if request.endpoint == 'aliases' %}active{% endif %}">HOST ALIASES</a>
             <a href="{{ url_for('whitelist') }}" class="{% if request.endpoint == 'whitelist' %}active{% endif %}">WHITELIST</a>
             <a href="{{ url_for('ssl_page') }}" class="{% if request.endpoint == 'ssl_page' %}active{% endif %}">SSL CERT</a>
+            <a href="{{ url_for('maintenance') }}" class="{% if request.endpoint == 'maintenance' %}active{% endif %}">MAINTENANCE</a>
         </nav>
     </div>
     {% endif %}

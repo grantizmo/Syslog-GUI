@@ -72,19 +72,34 @@ class SyslogHandler(socketserver.BaseRequestHandler):
             
             msg = pri_match.group(2).strip()
         
-        # Parse hostname and program from message
-        # Typical format: "hostname program: message" or "hostname program[pid]: message"
-        msg_match = re.match(r'^(\S+)\s+(\S+)(?:\[\d+\])?\s*:\s*(.+)$', msg)
-        if msg_match:
-            hostname = msg_match.group(1)
-            program = msg_match.group(2)
-            msg = msg_match.group(3)
+        # RFC 5424: VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID SD MSG
+        rfc5424_match = re.match(
+            r'^1\s+(\d{4}-\d{2}-\d{2}T\S+|-)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(-|(?:\[(?:[^\]\\]|\\.)*\])+)\s?(.*)$',
+            msg, re.DOTALL)
+        if rfc5424_match:
+            if rfc5424_match.group(2) != '-':
+                hostname = rfc5424_match.group(2)
+            if rfc5424_match.group(3) != '-':
+                program = rfc5424_match.group(3)
+            msg = rfc5424_match.group(7).lstrip('﻿') or msg
         else:
-            # Try just hostname: message
-            msg_match = re.match(r'^(\S+)\s*:\s*(.+)$', msg)
+            # RFC 3164: strip the leading timestamp ("Nov 29 10:00:00" or ISO 8601)
+            # so the header hostname can be identified
+            msg = re.sub(r'^(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\S+)\s+', '', msg)
+
+            # Parse hostname and program from message
+            # Typical format: "hostname program: message" or "hostname program[pid]: message"
+            msg_match = re.match(r'^(\S+)\s+(\S+)(?:\[\d+\])?\s*:\s*(.+)$', msg)
             if msg_match:
                 hostname = msg_match.group(1)
-                msg = msg_match.group(2)
+                program = msg_match.group(2)
+                msg = msg_match.group(3)
+            else:
+                # Try just hostname: message
+                msg_match = re.match(r'^(\S+)\s*:\s*(.+)$', msg)
+                if msg_match:
+                    hostname = msg_match.group(1)
+                    msg = msg_match.group(2)
         
         # Store in database
         try:
