@@ -152,13 +152,15 @@ function createLogRow(log) {
         `<span title="${escapeHtml(log.source_ip)} / ${escapeHtml(log.hostname)}">${escapeHtml(log.alias)}</span>` :
         escapeHtml(log.source_ip || log.hostname);
     
+    // All values come from syslog senders: escape everything inserted as HTML
+    const severity = String(log.severity || '');
     tr.innerHTML = `
-        <td>${formatTime(log.timestamp)}</td>
-        <td><span class="badge badge-${log.severity.toLowerCase()}">${log.severity}</span></td>
+        <td>${escapeHtml(formatTime(log.timestamp))}</td>
+        <td><span class="badge badge-${escapeHtml(severity.toLowerCase())}">${escapeHtml(severity)}</span></td>
         <td>${displayAlias}</td>
-        <td>${log.facility || '-'}</td>
-        <td>${log.program || '-'}</td>
-        <td class="log-message" title="${log.message}">${log.message}</td>
+        <td>${escapeHtml(log.facility || '-')}</td>
+        <td>${escapeHtml(log.program || '-')}</td>
+        <td class="log-message" title="${escapeHtml(log.message)}">${escapeHtml(log.message)}</td>
     `;
     return tr;
 }

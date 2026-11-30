@@ -68,7 +68,7 @@
         
         <div style="display: flex; flex-wrap: wrap; gap: 10px;">
             {% for ip in used_ips %}
-            <button class="btn" onclick="selectIp('{{ ip }}')" title="Click to select">
+            <button class="btn" onclick='selectIp({{ ip|tojson }})' title="Click to select">
                 {{ ip }}
                 {% if ip in aliases %}
                 <span style="color: #8fbc8f;">→ {{ aliases[ip] }}</span>
@@ -99,7 +99,7 @@
                         <td class="ip-cell">{{ ip }}</td>
                         <td class="alias-cell">{{ alias }}</td>
                         <td>
-                            <button class="btn btn-danger btn-small" onclick="deleteAlias('{{ ip }}')">REMOVE</button>
+                            <button class="btn btn-danger btn-small" onclick='deleteAlias({{ ip|tojson }})'>REMOVE</button>
                         </td>
                     </tr>
                     {% else %}

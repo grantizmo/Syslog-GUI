@@ -37,6 +37,7 @@ Environment variables:
 - `SECRET_KEY` - Flask secret key
 - `SSL_CERT` - Path or content of SSL certificate
 - `SSL_KEY` - Path or content of SSL private key
+- `FLASK_DEBUG` - Set to `1` for development only (auto-reload + debugger). Off by default; never enable on a reachable server
 
 ## Volumes
 

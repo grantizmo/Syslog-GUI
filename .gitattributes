@@ -1,0 +1,5 @@
+# Shell scripts and container files run on Linux: always check out with LF,
+# even on Windows (CRLF breaks "#!/bin/bash" inside the container)
+*.sh text eol=lf
+Dockerfile text eol=lf
+rsyslog.conf text eol=lf

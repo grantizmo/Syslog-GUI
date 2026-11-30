@@ -27,10 +27,9 @@
     <form method="GET" action="{{ url_for('logs') }}" class="filters">
         <select name="severity">
             <option value="">ALL SEVERITIES</option>
-            <option value="ERROR" {% if severity == 'ERROR' %}selected{% endif %}%>ERROR</option>
-            <option value="WARNING" {% if severity == 'WARNING' %}selected{% endif %}%>WARNING</option>
-            <option value="INFO" {% if severity == 'INFO' %}selected{% endif %}%>INFO</option>
-            <option value="DEBUG" {% if severity == 'DEBUG' %}selected{% endif %}%>DEBUG</option>
+            {% for sev in severities %}
+            <option value="{{ sev }}" {% if severity == sev %}selected{% endif %}>{{ sev }}</option>
+            {% endfor %}
         </select>
         
         <input type="text" name="search" placeholder="SEARCH LOGS..." value="{{ search or '' }}">

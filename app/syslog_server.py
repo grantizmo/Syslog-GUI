@@ -56,7 +56,7 @@ class SyslogHandler(socketserver.BaseRequestHandler):
         msg = message
         
         # Try to parse PRI
-        pri_match = re.match(r'<(\d+)>(.+)', message)
+        pri_match = re.match(r'<(\d+)>(.+)', message, re.DOTALL)  # DOTALL: keep multi-line messages
         if pri_match:
             pri = int(pri_match.group(1))
             facility_num = pri // 8
@@ -89,14 +89,14 @@ class SyslogHandler(socketserver.BaseRequestHandler):
 
             # Parse hostname and program from message
             # Typical format: "hostname program: message" or "hostname program[pid]: message"
-            msg_match = re.match(r'^(\S+)\s+(\S+)(?:\[\d+\])?\s*:\s*(.+)$', msg)
+            msg_match = re.match(r'^(\S+)\s+(\S+)(?:\[\d+\])?\s*:\s*(.+)$', msg, re.DOTALL)
             if msg_match:
                 hostname = msg_match.group(1)
                 program = msg_match.group(2)
                 msg = msg_match.group(3)
             else:
                 # Try just hostname: message
-                msg_match = re.match(r'^(\S+)\s*:\s*(.+)$', msg)
+                msg_match = re.match(r'^(\S+)\s*:\s*(.+)$', msg, re.DOTALL)
                 if msg_match:
                     hostname = msg_match.group(1)
                     msg = msg_match.group(2)
@@ -115,11 +115,58 @@ class SyslogHandler(socketserver.BaseRequestHandler):
         except Exception as e:
             print(f"Database error: {e}")
 
+class SyslogTCPHandler(socketserver.StreamRequestHandler):
+    """TCP syslog: a connection carries many messages, framed either by
+    octet counting ("<len> <msg>", RFC 6587) or by newlines."""
+    MAX_MSG = 65536
+
+    # Same parser as UDP
+    parse_and_store = SyslogHandler.parse_and_store
+
+    def handle(self):
+        client_ip = self.client_address[0]
+        try:
+            while True:
+                first = self.rfile.peek(1)[:1]
+                if not first:
+                    break  # connection closed
+
+                if first.isdigit():
+                    # Octet counting: digits, a space, then exactly that many bytes
+                    header = b''
+                    while True:
+                        c = self.rfile.read(1)
+                        if not c:
+                            return
+                        if c == b' ':
+                            break
+                        if not c.isdigit() or len(header) >= 6:
+                            print(f"Malformed TCP syslog frame from {client_ip}, closing")
+                            return
+                        header += c
+                    length = int(header)
+                    if length > self.MAX_MSG:
+                        print(f"Oversized TCP syslog frame from {client_ip}, closing")
+                        return
+                    frame = self.rfile.read(length)
+                else:
+                    # Non-transparent framing: one message per line
+                    frame = self.rfile.readline(self.MAX_MSG)
+
+                message = frame.decode('utf-8', errors='replace').strip()
+                if message:
+                    self.parse_and_store(message, client_ip)
+        except (ConnectionError, OSError):
+            pass
+        except Exception as e:
+            print(f"Error handling TCP syslog: {e}")
+
 class ThreadedUDPServer(socketserver.ThreadingMixIn, socketserver.UDPServer):
-    pass
+    daemon_threads = True
 
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    pass
+    daemon_threads = True
+    allow_reuse_address = True  # must be set before bind, i.e. on the class
 
 def start_servers():
     """Start UDP and TCP syslog servers"""
@@ -133,8 +180,7 @@ def start_servers():
     print("Syslog UDP server started on port 514")
     
     # TCP server
-    tcp_server = ThreadedTCPServer(('0.0.0.0', 514), SyslogHandler)
-    tcp_server.allow_reuse_address = True
+    tcp_server = ThreadedTCPServer(('0.0.0.0', 514), SyslogTCPHandler)
     tcp_thread = threading.Thread(target=tcp_server.serve_forever)
     tcp_thread.daemon = True
     tcp_thread.start()

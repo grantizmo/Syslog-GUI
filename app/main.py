@@ -397,13 +397,22 @@ def get_metrics_summary(hours=24):
         'timeline': dict(time_data)
     }
 
+# All syslog severities, most to least severe, as stored by syslog_server.py
+SEVERITIES = ['EMERG', 'ALERT', 'CRIT', 'ERROR', 'WARNING', 'NOTICE', 'INFO', 'DEBUG']
+SEVERITY_COLORS = {
+    'EMERG': '#ff4d4d', 'ALERT': '#ff6347', 'CRIT': '#e9573f', 'ERROR': '#cd5c5c',
+    'WARNING': '#bdb76b', 'NOTICE': '#da70d6', 'INFO': '#8fbc8f', 'DEBUG': '#87ceeb',
+}
+ERROR_SEVERITIES = ('EMERG', 'ALERT', 'CRIT', 'ERROR')
+INFO_SEVERITIES = ('NOTICE', 'INFO')
+
 def create_charts(metrics):
     """Generate Plotly charts"""
     charts = {}
-    
+
     # Severity pie chart
     if metrics['severity']:
-        colors = {'ERROR': '#cd5c5c', 'WARNING': '#bdb76b', 'INFO': '#8fbc8f', 'DEBUG': '#87ceeb'}
+        colors = SEVERITY_COLORS
         fig = go.Figure(data=[go.Pie(
             labels=list(metrics['severity'].keys()),
             values=list(metrics['severity'].values()),
@@ -444,8 +453,8 @@ def create_charts(metrics):
     # Timeline
     if metrics['timeline']:
         times = sorted(metrics['timeline'].keys())
-        severities = ['ERROR', 'WARNING', 'INFO', 'DEBUG']
-        severity_colors = {'ERROR': '#cd5c5c', 'WARNING': '#bdb76b', 'INFO': '#8fbc8f', 'DEBUG': '#87ceeb'}
+        severities = SEVERITIES
+        severity_colors = SEVERITY_COLORS
         
         fig = go.Figure()
         for sev in severities:
@@ -507,9 +516,9 @@ def dashboard():
     
     stats = {
         'total': sum(metrics['severity'].values()),
-        'error': metrics['severity'].get('ERROR', 0),
+        'error': sum(metrics['severity'].get(s, 0) for s in ERROR_SEVERITIES),
         'warning': metrics['severity'].get('WARNING', 0),
-        'info': metrics['severity'].get('INFO', 0),
+        'info': sum(metrics['severity'].get(s, 0) for s in INFO_SEVERITIES),
         'hosts': len(metrics['hosts'])
     }
     
@@ -535,8 +544,9 @@ def logs():
         return render_template('live.html', logs=logs_data, severity=severity, 
                              hostname=hostname, search=search)
     
-    return render_template('logs.html', logs=logs_data, page=page, 
-                         severity=severity, hostname=hostname, search=search)
+    return render_template('logs.html', logs=logs_data, page=page,
+                         severity=severity, hostname=hostname, search=search,
+                         severities=SEVERITIES)
 
 @app.route('/api/live-logs')
 @login_required
@@ -999,7 +1009,9 @@ if __name__ == '__main__':
     else:
         print("Starting HTTP server on port 8443 (no SSL)")
 
-    debug = True
+    # Debug mode exposes an interactive debugger that can run code on the
+    # server, so it is opt-in for development only (FLASK_DEBUG=1)
+    debug = os.environ.get('FLASK_DEBUG', '').lower() in ('1', 'true', 'yes')
     # With the debug reloader the app runs in a child process; start the
     # retention worker only there so it doesn't run twice
     if not debug or os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
